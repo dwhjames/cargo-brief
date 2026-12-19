@@ -1,0 +1,125 @@
+---
+title: "Standard library exploration via rust-docs-json sysroot component"
+status: todo
+related:
+  261218-chore-rustdoc-types-061-upgrade: sysroot JSON parses cleanly under rustdoc-types 0.61 (fmt 61, stability data preserved; added warn-only format_version guard)
+---
+
+# Standard library exploration via rust-docs-json sysroot component
+
+## Background
+
+cargo-brief is package-centric: every JSON source goes through
+`generate_rustdoc_json()`, which either finds a cached file under
+`<target_dir>/doc/` or runs `cargo +nightly rustdoc -p <crate>`. `std`,
+`core`, and `alloc` live in the sysroot, not in any cargo package, so they
+can never be targeted today.
+
+The `rust-docs-json` component ships prebuilt rustdoc JSON in the sysroot:
+
+```
+$(rustc +nightly --print sysroot)/share/doc/rust/json/
+  std.json  core.json  alloc.json  test.json  proc_macro.json  std_detect.json
+```
+
+The directory also contains `std.index` and `.rkyv` sidecars — both must be
+ignored (select `<name>.json` exactly).
+
+Verified state (2026-12-19, nightly-aarch64-apple-darwin, component
+installed):
+
+- `rustdoc-types` 0.61 (locked) parses sysroot `std.json` (`format_version:
+  61`) cleanly with stability data preserved — see
+  `261218-chore-rustdoc-types-061-upgrade`.
+- Parse cost is negligible: std 52ms, core 171ms, alloc 19ms (release
+  build). No cache layer is worthwhile.
+- File sizes: std 18M, core 97M, alloc 9.3M, test 1.7M, proc_macro 2.1M,
+  std_detect 385K.
+
+## Gaps
+
+1. **No ingestion path.** Nothing accepts an arbitrary JSON path or
+   discovers the sysroot directory.
+2. **Ingestion fails on reserved names.** `resolve_target()` already treats a
+   bare `std` as a package name (fallback case); the failure happens later,
+   when `generate_rustdoc_json()` runs `cargo rustdoc -p std` and cargo
+   reports the package not found.
+3. **Bincode sidecar cache.** `parse_rustdoc_json_cached()` writes a `.bin`
+   next to the JSON; the sysroot is read-only. Moot for sysroot targets:
+   parse cost is ~50–170ms, so the sysroot path parses with
+   `parse_rustdoc_json()` directly (no sidecar writes).
+
+## Decisions (resolved 2026-12-19, design discussion)
+
+1. **Interface: auto-detect reserved target names.** No new flags. Target
+   names `std`, `core`, `alloc`, `test`, `proc_macro`, `std_detect` fall back
+   to sysroot lookup when they are not workspace members. Workspace packages
+   keep priority (a local package named `std` still resolves as today).
+2. **Scope: all six component crates.** The lookup is a name → file table,
+   so supporting all shipped crates costs nothing extra.
+3. **Cross-crate following into std: deferred.** Dependency/facade JSON that
+   references std items stays unresolved in v1; sysroot ingestion is for
+   direct targets only. Follow-up candidate.
+4. **Subcommand surface: api / search / summary** (the JSON-driven
+   subcommands). Source-driven subcommands (code, ts, examples) and lsp fail
+   cleanly with an explanatory message.
+5. **No cache layer; direct parse** via `parse_rustdoc_json()`.
+6. **Format drift: warn-only**, inherited from the existing `format_version`
+   guard in `parse_rustdoc_json()` (added by
+   `261218-chore-rustdoc-types-061-upgrade`).
+7. **Toolchain**: sysroot discovered via `rustc +<toolchain> --print sysroot`
+   (`--toolchain` defaults to `nightly`). Missing component → actionable
+   error hinting `rustup component add rust-docs-json` (no auto-install in
+   v1; the TTY prompt pattern exists for toolchains but is out of scope).
+8. **Remote mode**: `--crates <reserved-name>` is rejected with an
+   explanatory message — sysroot is a local-only concept.
+
+## Requirements
+
+- **R1.** `cargo brief api std` renders the std API surface; module/leaf
+  paths (`std::io`, `std::io::Error`) render the subtree/item. Same for
+  `core`, `alloc`, `test`, `proc_macro`, `std_detect`.
+- **R2.** No network access for sysroot targets; no `cargo rustdoc`
+  invocation.
+- **R3.** Visibility = external-crate semantics: `--at-mod` degenerates to
+  pub-only; no new visibility rules.
+- **R4.** Missing component / missing JSON produces an error with the install
+  hint `rustup component add rust-docs-json --toolchain <toolchain>`.
+- **R5.** Workspace members named like a reserved crate take priority over
+  the sysroot.
+- **R6.** `--crates <reserved-name>` fails cleanly with an explanatory
+  message.
+- **R7.** `code` / `ts` / `examples` / `lsp` with a sysroot target fail
+  cleanly (message names the subcommand's source dependency; no stack
+  trace).
+- **R8.** Cross-crate discovery/pre-warming is skipped for sysroot targets.
+- **R9.** Cross-platform path handling for sysroot discovery (no hardcoded
+  separators).
+
+## Out of scope (follow-up candidates)
+
+- Cross-crate following into std from dependency/facade JSON.
+- Surfacing `Item::stability` / `const_stability` in output (chore-ticket
+  follow-up; more relevant now that std is browsable).
+- `--sysroot <path>` escape hatch for non-rustup setups.
+- Auto-install of a missing component.
+
+## Phases
+
+### Phase 1: Sysroot JSON ingestion + reserved-name targets (plan mode)
+
+**Goals:**
+- Add sysroot discovery (`rustc +<toolchain> --print sysroot` →
+  `share/doc/rust/json/<name>.json`) and wire it into the api/search/summary
+  pipelines so reserved names resolve when they are not workspace members.
+- Parse with `parse_rustdoc_json()` (no bincode sidecar; read-only sysroot).
+- Clean errors for missing component, remote mode, and source-driven
+  subcommands.
+
+**Success criteria:**
+- R1–R9 above, with integration-test coverage for the resolution/fallback
+  rule and the error messages.
+- `cargo brief api std` / `core` / `alloc` render with no network access.
+- `cargo brief api std::io` renders the io module subtree.
+- Missing component produces the actionable `rustup component add` hint.
+- `--crates std` fails cleanly with an explanatory message.
