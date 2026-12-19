@@ -1254,7 +1254,7 @@ fn render_collapsed_member(
             }
         }
         (LeafKind::AssocConst, _) => {
-            if let ItemEnum::AssocConst { type_, value } = &leaf.item.inner {
+            if let ItemEnum::AssocConst { type_, value, .. } = &leaf.item.inner {
                 let val = value.as_deref().unwrap_or("..");
                 output.push_str(&format!(
                     "{padding}-::const {member_name}: {} = {val};\n",
@@ -1495,7 +1495,7 @@ fn render_assoc_type_leaf(output: &mut String, leaf: &LeafItem) {
 }
 
 fn render_assoc_const_leaf(output: &mut String, leaf: &LeafItem) {
-    if let ItemEnum::AssocConst { type_, value } = &leaf.item.inner {
+    if let ItemEnum::AssocConst { type_, value, .. } = &leaf.item.inner {
         let val = value.as_deref().unwrap_or("..");
         output.push_str(&format!(
             "const {}: {} = {val};\n",

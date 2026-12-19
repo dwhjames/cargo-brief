@@ -71,10 +71,10 @@ src/
 ### Backend: rustdoc JSON
 `cargo +nightly rustdoc -p <crate> -- --output-format json -Z unstable-options --document-private-items`
 
-Parsed via `rustdoc-types` 0.57. Post-macro-expansion output.
+Parsed via `rustdoc-types` 0.61. Post-macro-expansion output.
 
 ### Dependencies
-`clap` 4, `rustdoc-types` 0.57, `serde_json` 1, `anyhow` 1, `tempfile` 3, `bincode` 1,
+`clap` 4, `rustdoc-types` 0.61, `serde_json` 1, `anyhow` 1, `tempfile` 3, `bincode` 1,
 `semver` 1, `ureq` 2, `tree-sitter` 0.25, `tree-sitter-rust` 0.23, `streaming-iterator` 0.1,
 `libc` 0.2 (unix-only), `notify` 6.
 
