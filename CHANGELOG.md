@@ -27,6 +27,13 @@ All notable changes to this project will be documented in this file.
 - **Format-version skew warning.** When a rustdoc JSON file's
   `format_version` differs from the parser's, a warning is printed to stderr
   instead of failing silently.
+- **Sysroot cross-crate following.** `cargo brief api std::io::Write` now
+  renders the trait definition in one invocation, following re-export
+  chains through local `rust-docs-json` files (`std → alloc → core`) under
+  the defining crate's header. Leaf targets only; module targets keep
+  their `pub use` lines, and any chain that cannot be followed (non-sysroot
+  source, cycle, hop cap) falls back to the `pub use` line. No new flags,
+  no network access, no `cargo rustdoc` invocation.
 
 ## [0.12.1] - 2026-05-06
 

@@ -65,6 +65,7 @@ src/
   model.rs         — CrateModel with module index, visibility resolution
   render.rs        — pseudo-Rust rendering of all item types
   search.rs        — search mode: leaf item walker + one-line-per-item renderer
+  sysroot.rs        — rust-docs-json component discovery (find_json, normalize_use_sources)
   ts.rs            — tree-sitter structural query execution + output formatting
 ```
 

@@ -294,6 +294,24 @@ fn test_api_std_cross_crate_leaf_following_e2e() {
 }
 
 #[test]
+fn test_api_all_reserved_crates_render_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+    for name in sysroot::RESERVED {
+        let out = cargo_brief::run_api_pipeline(&api_args(name, None), &RemoteOpts::default())
+            .unwrap_or_else(|e| panic!("api {name} should succeed: {e:#}"));
+        assert!(
+            out.contains(&format!("// crate {name}")),
+            "expected {name} crate header:\n{}",
+            &out[..out.len().min(2000)]
+        );
+        assert!(out.len() > 100, "expected non-empty output for {name}");
+    }
+}
+
+#[test]
 fn test_search_and_summary_std_sysroot_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -341,6 +359,45 @@ fn test_search_and_summary_std_sysroot_e2e() {
     let out = cargo_brief::run_summary_pipeline(&args, &RemoteOpts::default())
         .expect("summary alloc should succeed");
     assert!(out.contains("// crate alloc"), "expected alloc header:\n{out}");
+}
+
+fn search_args(crate_name: &str) -> SearchArgs {
+    SearchArgs {
+        crate_name: crate_name.to_string(),
+        patterns: vec!["Write".to_string()],
+        filter: default_filter(),
+        global: GlobalArgs {
+            toolchain: "nightly".to_string(),
+            verbose: false,
+        },
+        at_package: None,
+        at_mod: None,
+        manifest_path: Some("test_fixture/Cargo.toml".to_string()),
+        limit: None,
+        methods_of: None,
+        search_kind: None,
+        members: false,
+        in_params: None,
+        in_returns: None,
+    }
+}
+
+#[test]
+fn test_remote_search_rejects_sysroot_names() {
+    let remote = RemoteOpts {
+        crates: true,
+        features: None,
+        no_default_features: false,
+        no_cache: false,
+    };
+
+    // `core::alloc` must reject as `core` (the `::` split happens before
+    // the sysroot check), not slip through as a crates.io spec.
+    for spec in ["std", "std@1.0", "core::alloc", "alloc::vec"] {
+        let err = cargo_brief::run_search_pipeline(&search_args(spec), &remote).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("sysroot"), "'{spec}' rejection should explain:\n{msg}");
+    }
 }
 
 // === Workspace priority (ticket R5) ===

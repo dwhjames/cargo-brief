@@ -413,10 +413,10 @@ fn sysroot_chain_model<'c>(
 /// iteration either yields the definition or the next hop's source.
 ///
 /// Returns `(defining_crate_name, full_path_within_defining_crate)` on
-/// success; `None` on any failure (missing JSON, parse error, non-sysroot
-/// source, cycle, hop cap, glob) so the caller renders the `pub use`
-/// fallback. The primary crate is seeded into the visited set, so chains
-/// never re-enter it.
+/// success; `None` on any failure (no JSON file for the source in
+/// `json_dir`, parse error, cycle, hop cap, glob) so the caller renders
+/// the `pub use` fallback. The primary crate is seeded into the visited
+/// set, so chains never re-enter it.
 fn follow_sysroot_use_chain(
     primary: &CrateModel,
     cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
@@ -453,8 +453,10 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
     // Lazy, run-scoped cache of parsed sysroot chain crates, populated only
     // when a leaf re-export chain actually references them (ticket R4).
-    // Local to this call: PipelineContext is immutable and CrateModel is
-    // not Clone.
+    // One leaf is followed per invocation and the visited set admits each
+    // crate once, so this is a parse-once guarantee rather than a
+    // cross-leaf memo. Local to this call: PipelineContext is immutable
+    // and CrateModel is not Clone.
     let mut sysroot_chain_cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
     // Sysroot targets skip cross-crate discovery/pre-warming (ticket R8):
     // std's root re-exports core/alloc items that would trigger cargo rustdoc.
@@ -555,6 +557,17 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                                     (m, Some(r))
                                 };
                             let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
+                            // `render_leaf_item` returns an ERROR string (not
+                            // `None`) when the definition is not reachable in
+                            // its own crate — e.g. defined in a private module
+                            // and only re-exported by the queried crate.
+                            // Bail here so the `pub use` fallback renders
+                            // instead of an error.
+                            if let Some(info) = def_reachable
+                                && !info.reachable.contains(def_id)
+                            {
+                                return None;
+                            }
                             Some(render::render_leaf_item(
                                 def_model,
                                 def_item,
@@ -794,13 +807,20 @@ fn build_remote_context_search(
     spec: &str,
     remote: &RemoteOpts,
 ) -> Result<PipelineContext> {
-    let (name, _) = remote::parse_crate_spec(spec);
+    // With -C, crate_name IS the spec. Split on "::" before the sysroot
+    // check so `core::alloc` rejects as `core` (mirrors api/summary);
+    // search ignores the module part.
+    let actual_spec = match spec.find("::") {
+        Some(idx) => &spec[..idx],
+        None => spec,
+    };
+    let (name, _) = remote::parse_crate_spec(actual_spec);
     reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
     let (workspace, _resolved_version) = remote::resolve_workspace(
-        spec,
+        actual_spec,
         remote.features.as_deref(),
         remote.no_default_features,
         remote.no_cache,
@@ -809,7 +829,7 @@ fn build_remote_context_search(
 
     // Pre-validate -F features against the crate's feature graph.
     if let Some(requested) = remote.features.as_deref() {
-        match remote::load_remote_feature_graph(spec) {
+        match remote::load_remote_feature_graph(actual_spec) {
             Ok(Some(graph)) => features::validate_requested_features(&graph, requested)?,
             Ok(None) => eprintln!(
                 "warning: feature graph unavailable for '{name}'; \
@@ -2211,6 +2231,70 @@ mod tests {
             &mut cache,
             &fixture_dir(),
             &use_from_source("chain_a::io::Write"),
+            false,
+        )
+        .is_none());
+    }
+
+    /// The `Use` re-exporting `Write` in a hop/cycle fixture.
+    fn root_write_use(name: &str) -> Use {
+        let model = fixture_model(name);
+        let (_id, item) = model.find_item_in_module("", "Write").unwrap();
+        match &item.inner {
+            ItemEnum::Use(u) => u.clone(),
+            other => panic!("expected Use in {name}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_respects_hop_cap() {
+        // hop1 -> hop2 -> ... -> hop9 -> chain_c is 9 hops: over the cap.
+        let primary = fixture_model("hop1");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &root_write_use("hop1"),
+            false,
+        )
+        .is_none());
+
+        // hop2 -> ... -> hop9 -> chain_c is exactly 8 hops: within the cap.
+        let primary = fixture_model("hop2");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        let resolved = follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &root_write_use("hop2"),
+            false,
+        );
+        assert_eq!(
+            resolved.as_ref().map(|(c, p)| (c.as_str(), p.as_str())),
+            Some(("chain_c", "io::Write"))
+        );
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_rejects_intermediate_cycle() {
+        // cycle_a -> cycle_b -> cycle_a -> ... (hand-edited JSONs; cargo
+        // forbids dependency cycles, but the helper only reads sources).
+        let primary = fixture_model("cycle_a");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            // cycle_a re-exports under its `io` module (as in chain_a).
+            &{
+                let model = fixture_model("cycle_a");
+                let (_id, item) = model.find_item_in_module("io", "Write").unwrap();
+                match &item.inner {
+                    ItemEnum::Use(u) => u.clone(),
+                    other => panic!("expected Use, got {other:?}"),
+                }
+            },
             false,
         )
         .is_none());

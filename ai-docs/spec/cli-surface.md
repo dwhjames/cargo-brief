@@ -105,12 +105,12 @@ in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
   non-workspace dependencies of the same name.
 - **Visibility**: sysroot crates are external crates — `--at-mod` degenerates
   to pub-only (see [Visibility](visibility.md)); no new visibility rules.
-- **Module paths**: `std::io`-style targets render the module subtree. Leaf
-  targets that are re-exports from another sysroot crate (e.g.
-  `std::io::Error` ← alloc) render as a `pub use` line; cross-crate
-  following into sysroot crates is not implemented (deferred). Internal
-  source aliases in re-export paths (rust std's `alloc_crate`) are
-  normalized to the canonical crate name (`alloc`).
+- **Module paths**: `std::io`-style targets render the module subtree.
+  Leaf targets that are re-exports from another sysroot crate are
+  followed through the chain to the definition (see
+  [Sysroot Cross-Crate Following](#261219-sysroot-cross-crate-following)).
+  Internal source aliases in re-export paths (rust std's `alloc_crate`)
+  are normalized to the canonical crate name (`alloc`).
 - **Crate-level docs**: suppressed for sysroot targets — std's crate prose
   (~200 lines) re-renders on every module/leaf target and carries no API
   value. Item and module docs are unaffected.
