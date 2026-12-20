@@ -221,14 +221,75 @@ fn test_api_std_sysroot_e2e() {
         "internal alloc_crate alias should be normalized"
     );
 
-    // Leaf: re-export from alloc renders as a pub use line (cross-crate
-    // following into std is deferred per ticket)
+    // Leaf: re-export chains are followed through sysroot crates
+    // (ticket 261219) and render the definition under the defining
+    // crate's header, not a pub use line.
     let out =
         cargo_brief::run_api_pipeline(&api_args("std", Some("io::Error")), &RemoteOpts::default())
             .expect("api std::io::Error should succeed");
     assert!(
-        out.contains("pub use alloc::io::Error;"),
-        "expected io::Error re-export leaf:\n{out}"
+        out.contains("// crate core"),
+        "expected io::Error defined in core:\n{}",
+        &out[..out.len().min(2000)]
+    );
+    assert!(
+        !out.contains("pub use alloc::io::Error;"),
+        "leaf should follow the chain, not render a pub use line:\n{out}"
+    );
+}
+
+#[test]
+fn test_api_std_cross_crate_leaf_following_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // std::io::Write is defined in core (std -> alloc -> core).
+    let out = cargo_brief::run_api_pipeline(
+        &api_args("std", Some("io::Write")),
+        &RemoteOpts::default(),
+    )
+    .expect("api std::io::Write should succeed");
+    assert!(
+        out.contains("// crate core"),
+        "expected Write defined in core:\n{}",
+        &out[..out.len().min(2000)]
+    );
+    assert!(
+        out.contains("trait Write"),
+        "expected Write trait definition:\n{}",
+        &out[..out.len().min(2000)]
+    );
+    assert!(
+        !out.contains("pub use alloc::io::Write;"),
+        "leaf should follow the chain, not render a pub use line:\n{out}"
+    );
+
+    // std::io::Read is defined in alloc (std -> alloc).
+    let out = cargo_brief::run_api_pipeline(
+        &api_args("std", Some("io::Read")),
+        &RemoteOpts::default(),
+    )
+    .expect("api std::io::Read should succeed");
+    assert!(
+        out.contains("// crate alloc"),
+        "expected Read defined in alloc:\n{}",
+        &out[..out.len().min(2000)]
+    );
+    assert!(
+        out.contains("trait Read"),
+        "expected Read trait definition:\n{}",
+        &out[..out.len().min(2000)]
+    );
+
+    // Module targets stay leaf-only: pub use lines are preserved.
+    let out = cargo_brief::run_api_pipeline(&api_args("std", Some("io")), &RemoteOpts::default())
+        .expect("api std::io should succeed");
+    assert!(
+        out.contains("pub use alloc::io::Write;"),
+        "module target should keep pub use lines:\n{}",
+        &out[..out.len().min(2000)]
     );
 }
 

@@ -72,7 +72,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rustdoc_types::{ItemEnum, Visibility};
+use rustdoc_types::{ItemEnum, Use, Visibility};
 
 use cli::{
     ApiArgs, CodeArgs, ExamplesArgs, FilterArgs, RemoteOpts, SearchArgs, SummaryArgs, TsArgs,
@@ -375,8 +375,87 @@ fn reject_source_sysroot(
     Ok(())
 }
 
+/// Load (or reuse from `cache`) the model for a sysroot chain crate.
+///
+/// `json_dir` is the sysroot `share/doc/rust/json/` directory — existence
+/// of `<json_dir>/<name>.json` is what makes a source followable (ticket
+/// R2). Parse failures return `None` so the caller degrades to the `pub use`
+/// fallback instead of erroring.
+fn sysroot_chain_model<'c>(
+    cache: &'c mut HashMap<String, (CrateModel, ReachableInfo)>,
+    json_dir: &Path,
+    crate_name: &str,
+    verbose: bool,
+) -> Option<&'c CrateModel> {
+    if !cache.contains_key(crate_name) {
+        let path = sysroot::find_json(json_dir, crate_name).ok()?;
+        if verbose {
+            eprintln!(
+                "[cargo-brief] Following sysroot re-export into '{}' ({})...",
+                crate_name,
+                path.display()
+            );
+        }
+        let mut krate = rustdoc_json::parse_rustdoc_json(&path).ok()?;
+        sysroot::normalize_use_sources(&mut krate);
+        let model = CrateModel::from_crate(krate);
+        let reachable = compute_reachable_set(&model);
+        cache.insert(crate_name.to_string(), (model, reachable));
+    }
+    cache.get(crate_name).map(|(model, _)| model)
+}
+
+/// Follow a foreign `Use` chain through sysroot crates to its definition.
+///
+/// Walks `Use.source` hop by hop (max 8 hops, visited-crate set for cycle
+/// protection). `find_item_in_module` already follows intra-crate `Use`
+/// chains via item ids and returns a foreign `Use` as-is, so each
+/// iteration either yields the definition or the next hop's source.
+///
+/// Returns `(defining_crate_name, full_path_within_defining_crate)` on
+/// success; `None` on any failure (missing JSON, parse error, non-sysroot
+/// source, cycle, hop cap, glob) so the caller renders the `pub use`
+/// fallback. The primary crate is seeded into the visited set, so chains
+/// never re-enter it.
+fn follow_sysroot_use_chain(
+    primary: &CrateModel,
+    cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
+    json_dir: &Path,
+    use_item: &Use,
+    verbose: bool,
+) -> Option<(String, String)> {
+    let mut current_source = use_item.source.clone();
+    let mut visited: HashSet<String> = HashSet::from([primary.crate_name().to_string()]);
+    for _ in 0..8 {
+        let (crate_name, rest) = current_source.split_once("::")?;
+        if rest.is_empty() || !visited.insert(crate_name.to_string()) {
+            return None;
+        }
+        let model = sysroot_chain_model(cache, json_dir, crate_name, verbose)?;
+        let (parent, leaf) = match rest.rsplit_once("::") {
+            Some((p, l)) => (p, l),
+            None => ("", rest),
+        };
+        let (_id, item) = model.find_item_in_module(parent, leaf)?;
+        if let ItemEnum::Use(next) = &item.inner {
+            if next.is_glob {
+                return None;
+            }
+            current_source = next.source.clone();
+            continue;
+        }
+        return Some((crate_name.to_string(), rest.to_string()));
+    }
+    None
+}
+
 fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<String> {
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
+    // Lazy, run-scoped cache of parsed sysroot chain crates, populated only
+    // when a leaf re-export chain actually references them (ticket R4).
+    // Local to this call: PipelineContext is immutable and CrateModel is
+    // not Clone.
+    let mut sysroot_chain_cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
     // Sysroot targets skip cross-crate discovery/pre-warming (ticket R8):
     // std's root re-exports core/alloc items that would trigger cargo rustdoc.
     let has_cross_crate = ctx.sysroot_json.is_none()
@@ -445,19 +524,65 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                 };
 
                 if let Some((item_id, item)) = leaf_result {
-                    render::render_leaf_item(
-                        &model,
-                        item,
-                        item_id,
-                        args,
-                        if same_crate {
-                            args.target.at_mod.as_deref()
-                        } else {
-                            None
-                        },
-                        same_crate,
-                        reachable.as_ref(),
-                    )
+                    // Sysroot leaf re-export: follow chains through local
+                    // sysroot JSON (std -> alloc -> core) to the definition
+                    // and render it against the defining crate's model.
+                    // Any failure falls through to the plain `pub use`
+                    // rendering below. Module targets never reach here, so
+                    // they keep their `pub use` lines (leaf-only).
+                    let followed = if ctx.sysroot_json.is_some()
+                        && let ItemEnum::Use(u) = &item.inner
+                        && !u.is_glob
+                        && let Some(json_dir) = ctx.sysroot_json.as_ref().and_then(|p| p.parent())
+                    {
+                        follow_sysroot_use_chain(
+                            &model,
+                            &mut sysroot_chain_cache,
+                            json_dir,
+                            u,
+                            ctx.verbose,
+                        )
+                        .and_then(|(def_crate, def_path)| {
+                            let (parent, leaf) = match def_path.rsplit_once("::") {
+                                Some((p, l)) => (p, l),
+                                None => ("", def_path.as_str()),
+                            };
+                            let (def_model, def_reachable): (&CrateModel, Option<&ReachableInfo>) =
+                                if def_crate == model.crate_name() {
+                                    (&model, reachable.as_ref())
+                                } else {
+                                    let (m, r) = sysroot_chain_cache.get(&def_crate)?;
+                                    (m, Some(r))
+                                };
+                            let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
+                            Some(render::render_leaf_item(
+                                def_model,
+                                def_item,
+                                def_id,
+                                args,
+                                None,
+                                false,
+                                def_reachable,
+                            ))
+                        })
+                    } else {
+                        None
+                    };
+                    followed.unwrap_or_else(|| {
+                        render::render_leaf_item(
+                            &model,
+                            item,
+                            item_id,
+                            args,
+                            if same_crate {
+                                args.target.at_mod.as_deref()
+                            } else {
+                                None
+                            },
+                            same_crate,
+                            reachable.as_ref(),
+                        )
+                    })
                 } else {
                     // Check if parent module exists — if so, show leaf-not-found with available items
                     let (parent_path, leaf_name) =
@@ -2003,5 +2128,116 @@ fn collect_glob_items_recursive(
                 all_items.push(name.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdoc_types::ItemEnum;
+
+    fn fixture_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    fn fixture_model(name: &str) -> CrateModel {
+        let path = fixture_dir().join(format!("{name}.json"));
+        CrateModel::from_crate(rustdoc_json::parse_rustdoc_json(&path).unwrap())
+    }
+
+    /// The `Use` for `io::Write` in `chain_a`, mirroring `std::io::Write`.
+    fn chain_a_write_use() -> Use {
+        let primary = fixture_model("chain_a");
+        let (_id, item) = primary.find_item_in_module("io", "Write").unwrap();
+        match &item.inner {
+            ItemEnum::Use(u) => u.clone(),
+            other => panic!("expected Use, got {other:?}"),
+        }
+    }
+
+    fn use_from_source(source: &str) -> Use {
+        Use {
+            source: source.to_string(),
+            name: source.rsplit("::").next().unwrap().to_string(),
+            id: None,
+            is_glob: false,
+        }
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_walks_chain_a_to_chain_c() {
+        let primary = fixture_model("chain_a");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        let resolved = follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &chain_a_write_use(),
+            false,
+        );
+        assert_eq!(
+            resolved.as_ref().map(|(c, p)| (c.as_str(), p.as_str())),
+            Some(("chain_c", "io::Write"))
+        );
+        // Both intermediate and defining crates were memoized.
+        assert_eq!(cache.len(), 2);
+        assert!(cache.contains_key("chain_b"));
+        assert!(cache.contains_key("chain_c"));
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_rejects_missing_json() {
+        let primary = fixture_model("chain_a");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("serde::Serialize"),
+            false,
+        )
+        .is_none());
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_rejects_primary_crate_cycle() {
+        let primary = fixture_model("chain_a");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        // Source points back at the primary crate: visited set seeds it,
+        // so this bails instead of looping.
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("chain_a::io::Write"),
+            false,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn follow_sysroot_use_chain_rejects_glob_and_bare_crate() {
+        let primary = fixture_model("chain_a");
+        let mut cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+        let mut glob = use_from_source("chain_b::*");
+        glob.is_glob = true;
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &glob,
+            false,
+        )
+        .is_none());
+        // Bare crate name with no remaining path is not a leaf.
+        assert!(follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("chain_b"),
+            false,
+        )
+        .is_none());
     }
 }
