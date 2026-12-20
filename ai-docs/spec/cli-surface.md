@@ -91,13 +91,12 @@ Key behaviors:
 - `self` in a virtual workspace root (no package in cwd) produces: `"Cannot resolve 'self': no package found for the current directory. Are you in a package directory? (Virtual workspace roots have no package.)"`
 - A `self::` prefix in the `MODULE_PATH` second argument is stripped automatically.
 
-### Sysroot Targets 🚧 {#261218-std-sysroot-targets}
+### Sysroot Targets {#261218-std-sysroot-targets}
 
-Planned behavior (ticket `261218-feat-std-sysroot-json`, Phase 1): the `api`,
-`search`, and `summary` subcommands accept the sysroot crates `std`, `core`,
-`alloc`, `test`, `proc_macro`, and `std_detect` as targets. Their API surface
-is read from the `rust-docs-json` component's prebuilt JSON in the active
-toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
+The `api`, `search`, and `summary` subcommands accept the sysroot crates
+`std`, `core`, `alloc`, `test`, `proc_macro`, and `std_detect` as targets.
+Their API surface is read from the `rust-docs-json` component's prebuilt JSON
+in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
 `share/doc/rust/json/<name>.json`). No new flags; no network access; no
 `cargo rustdoc` invocation for these targets.
 
@@ -106,8 +105,13 @@ toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
   non-workspace dependencies of the same name.
 - **Visibility**: sysroot crates are external crates — `--at-mod` degenerates
   to pub-only (see [Visibility](visibility.md)); no new visibility rules.
-- **Module paths**: `std::io`, `std::io::Error`-style targets render the
-  module subtree / leaf item like any other target.
+- **Module paths**: `std::io`-style targets render the module subtree. Leaf
+  targets that are re-exports from another sysroot crate (e.g.
+  `std::io::Error` ← alloc) render as a `pub use` line; cross-crate
+  following into sysroot crates is not implemented (deferred).
+- **Cross-crate following**: disabled for sysroot targets — no pre-warming,
+  accessible-path indexing, or glob expansion (std re-exports core/alloc
+  items that would otherwise trigger `cargo rustdoc`).
 - **Missing component**: error with the hint `rustup component add
   rust-docs-json --toolchain <toolchain>`.
 - **Remote mode**: `--crates <name>` rejects sysroot crate names with an

@@ -1,6 +1,7 @@
 ---
 title: "Standard library exploration via rust-docs-json sysroot component"
-status: ready
+status: done
+completed: 2026-12-19
 plans:
   phase1: 2026-12/19-1545.std-sysroot-json
 spec:
@@ -127,3 +128,51 @@ installed):
 - `cargo brief api std::io` renders the io module subtree.
 - Missing component produces the actionable `rustup component add` hint.
 - `--crates std` fails cleanly with an explanatory message.
+
+### Result (HEAD) - 26-12-19
+
+Implemented per the plan with one addition beyond its letter:
+
+- New `src/sysroot.rs`: `RESERVED` name table, `is_reserved`,
+  `json_dir_for_toolchain` (rustc subprocess; toolchain-install hint),
+  `find_json(dir, name)` test seam (component hint on miss). `PathBuf::join`
+  only (R9).
+- `PipelineContext.sysroot_json` + `attach_sysroot_if_reserved` wired into
+  the three local context builders after `resolve_target`; eager discovery
+  surfaces missing-component errors at resolution time. Workspace priority
+  (R5) falls out of the `!is_workspace_member` guard.
+- `generate_and_parse_model` parses sysroot JSON directly (no cargo
+  rustdoc, no bincode sidecar); the "Running cargo rustdoc" verbose line is
+  suppressed on that path.
+- Cross-crate skip (R8): `root_has_cross_crate_reexports` guards in the
+  api/search/summary pipelines, `resolve_cross_crate_module` guard, and
+  glob-expansion skip in `render_and_expand_globs` — otherwise std's
+  core/alloc re-exports would trigger `cargo rustdoc` (R2).
+- Remote rejection (R6) in all three remote context builders after
+  `parse_crate_spec` (handles `std@1.0` forms); source-driven rejection
+  (R7) in `examples`/`ts`/`code` local paths; lsp confirmed unaffected.
+- **Addition**: `render_item` (leaf renderer) gained a `Use` arm —
+  cross-crate re-export leaves (`std::io::Error` ← alloc) previously
+  rendered nothing (the chain in `find_item_in_module` stops at foreign
+  ids). They now render as a `pub use` line, mirroring module-level
+  handling. Full item rendering for such leaves remains deferred with
+  cross-crate following.
+- Tests: `tests/fixtures/mini.json` (generated per the appendix recipe,
+  108 KB, fmt 61) + `tests/sysroot_integration.rs` (9 tests): reserved
+  table, `find_json` happy/miss, bad-toolchain hint, gated e2e (all six
+  crates render; `std::io` subtree; `std::io::Error` leaf; search/summary),
+  workspace-priority micro-workspace, `-C` rejection (`std`, `std@1.0`,
+  `core::alloc`), examples/ts/code rejection.
+
+Verification:
+
+- `cargo test`: 532 passed, 0 failed (523 existing unaffected + 9 new).
+- `cargo clippy --lib --bins -- -D warnings` clean; new test file clean.
+  Note: `tests/integration.rs` has 7 pre-existing `--all-targets` clippy
+  errors on this branch (verified present without these changes); left
+  untouched as out of scope.
+- Manual: all six reserved crates render; `-v` on `core` shows direct
+  sysroot parse with no cargo invocation; `std::io::Error` renders
+  `pub use alloc_crate::io::Error;`.
+- Spec: `261218-std-sysroot-targets` 🚧 removed; module-paths bullet
+  corrected to describe re-export-leaf behavior accurately.

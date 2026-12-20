@@ -158,7 +158,6 @@ Domain docs in `ai-docs/mental-model/`:
 1. `260423-bug-cfg-parse-implicit-and-fallback`
 2. `260423-feat-subcommand-quickguide-tables`
 3. `260423-feat-verbose-download-progress`
-4. `261218-feat-std-sysroot-json`
 
 ## Session Notes
 
