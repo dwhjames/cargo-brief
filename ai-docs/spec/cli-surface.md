@@ -109,6 +109,9 @@ in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
   targets that are re-exports from another sysroot crate (e.g.
   `std::io::Error` ← alloc) render as a `pub use` line; cross-crate
   following into sysroot crates is not implemented (deferred).
+- **Crate-level docs**: suppressed for sysroot targets — std's crate prose
+  (~200 lines) re-renders on every module/leaf target and carries no API
+  value. Item and module docs are unaffected.
 - **Cross-crate following**: disabled for sysroot targets — no pre-warming,
   accessible-path indexing, or glob expansion (std re-exports core/alloc
   items that would otherwise trigger `cargo rustdoc`).

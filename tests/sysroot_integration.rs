@@ -125,11 +125,15 @@ fn test_api_std_sysroot_e2e() {
         return;
     }
 
-    // Root render
+    // Root render — crate-level docs are suppressed for sysroot targets
     let out = cargo_brief::run_api_pipeline(&api_args("std", None), &RemoteOpts::default())
         .expect("api std should succeed");
     assert!(out.contains("// crate std"), "expected std crate header");
     assert!(out.len() > 100, "expected non-empty output");
+    assert!(
+        !out.contains("# The Rust Standard Library"),
+        "crate-level docs should be suppressed for sysroot targets"
+    );
 
     // Module subtree: io-specific re-export lines (root render collapses modules)
     let out = cargo_brief::run_api_pipeline(&api_args("std", Some("io")), &RemoteOpts::default())

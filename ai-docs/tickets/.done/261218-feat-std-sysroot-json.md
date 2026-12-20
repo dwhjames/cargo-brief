@@ -176,3 +176,7 @@ Verification:
   `pub use alloc_crate::io::Error;`.
 - Spec: `261218-std-sysroot-targets` 🚧 removed; module-paths bullet
   corrected to describe re-export-leaf behavior accurately.
+- Post-completion tweak: `run_api_pipeline` forces `no_crate_docs` for
+  sysroot targets — measurement showed std's crate prose (214 lines)
+  re-renders on every module/leaf target (`std::io::Error` output was
+  100% crate docs). Summary/search never render crate docs; unaffected.

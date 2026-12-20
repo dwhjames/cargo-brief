@@ -198,7 +198,16 @@ pub fn run_api_pipeline(args: &ApiArgs, remote: &RemoteOpts) -> Result<String> {
     } else {
         build_local_context_api(args)?
     };
-    run_shared_api_pipeline(&ctx, args)
+
+    // Sysroot crates ship large crate-level prose (std: ~200 lines) that
+    // re-renders on every module/leaf target — suppress it for sysroot
+    // targets, where the API surface is the value.
+    let mut args = args.clone();
+    if ctx.sysroot_json.is_some() {
+        args.filter.no_crate_docs = true;
+    }
+
+    run_shared_api_pipeline(&ctx, &args)
 }
 
 fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
