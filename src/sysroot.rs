@@ -5,9 +5,11 @@
 //! for reserved target names (`std`, `core`, ...). Pure utility: no
 //! dependencies on resolve/model/render.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use rustdoc_types::ItemEnum;
 
 /// Crate names shipped by the `rust-docs-json` component.
 ///
@@ -69,4 +71,43 @@ pub fn find_json(dir: &Path, name: &str) -> Result<PathBuf> {
          --toolchain <toolchain>",
         dir.display()
     );
+}
+
+/// Source-level crate aliases rewritten to canonical names in sysroot JSON.
+///
+/// rust std declares `extern crate alloc as alloc_crate;` (library/std/src/
+/// lib.rs) and spells every alloc re-export with that alias, so `Use.source`
+/// strings read `alloc_crate::*`. The alias is internal build machinery and
+/// meaningless to consumers.
+const INTERNAL_ALIASES: [(&str, &str); 1] = [("alloc_crate", "alloc")];
+
+/// Rewrite internal crate aliases in `Use` sources to canonical names.
+///
+/// A rewrite only applies when the canonical name is actually listed in the
+/// crate's `external_crates` — a real crate that happens to share an alias
+/// spelling is never touched.
+pub fn normalize_use_sources(krate: &mut rustdoc_types::Crate) {
+    let external: HashSet<&str> =
+        krate.external_crates.values().map(|c| c.name.as_str()).collect();
+    let applicable: Vec<(&str, &str)> = INTERNAL_ALIASES
+        .iter()
+        .copied()
+        .filter(|(_, canonical)| external.contains(canonical))
+        .collect();
+    if applicable.is_empty() {
+        return;
+    }
+
+    for item in krate.index.values_mut() {
+        let ItemEnum::Use(use_item) = &mut item.inner else {
+            continue;
+        };
+        for &(alias, canonical) in &applicable {
+            if use_item.source == alias {
+                use_item.source = (*canonical).to_string();
+            } else if let Some(rest) = use_item.source.strip_prefix(&format!("{alias}::")) {
+                use_item.source = format!("{canonical}::{rest}");
+            }
+        }
+    }
 }

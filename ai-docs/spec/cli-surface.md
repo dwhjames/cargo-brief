@@ -108,7 +108,9 @@ in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
 - **Module paths**: `std::io`-style targets render the module subtree. Leaf
   targets that are re-exports from another sysroot crate (e.g.
   `std::io::Error` ← alloc) render as a `pub use` line; cross-crate
-  following into sysroot crates is not implemented (deferred).
+  following into sysroot crates is not implemented (deferred). Internal
+  source aliases in re-export paths (rust std's `alloc_crate`) are
+  normalized to the canonical crate name (`alloc`).
 - **Crate-level docs**: suppressed for sysroot targets — std's crate prose
   (~200 lines) re-renders on every module/leaf target and carries no API
   value. Item and module docs are unaffected.

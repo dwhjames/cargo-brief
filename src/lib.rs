@@ -155,8 +155,12 @@ fn generate_and_parse_model(
                 path.display()
             );
         }
-        rustdoc_json::parse_rustdoc_json(path)
-            .with_context(|| format!("Failed to parse sysroot rustdoc JSON at '{}'", path.display()))?
+        let mut krate = rustdoc_json::parse_rustdoc_json(path)
+            .with_context(|| format!("Failed to parse sysroot rustdoc JSON at '{}'", path.display()))?;
+        // rust std spells alloc re-exports through an internal `alloc_crate`
+        // alias; render the canonical name instead.
+        sysroot::normalize_use_sources(&mut krate);
+        krate
     } else {
         let json_path = rustdoc_json::generate_rustdoc_json(
             &ctx.package_name,

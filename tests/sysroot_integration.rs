@@ -116,6 +116,78 @@ fn test_json_dir_bad_toolchain_has_install_hint() {
     );
 }
 
+// === Unit: internal alias normalization ===
+
+#[test]
+fn test_normalize_sysroot_alias() {
+    use std::collections::HashMap;
+
+    use rustdoc_types::{Crate, ExternalCrate, Id, Item, ItemEnum, Target, Use, Visibility};
+
+    let use_item = |id: u32, source: &str| Item {
+        id: Id(id),
+        crate_id: 0,
+        name: None,
+        span: None,
+        visibility: Visibility::Public,
+        docs: None,
+        links: HashMap::new(),
+        attrs: vec![],
+        deprecation: None,
+        stability: None,
+        const_stability: None,
+        inner: ItemEnum::Use(Use {
+            source: source.to_string(),
+            name: "x".to_string(),
+            id: None,
+            is_glob: false,
+        }),
+    };
+
+    let mut krate = Crate {
+        root: Id(0),
+        crate_version: None,
+        includes_private: true,
+        index: HashMap::new(),
+        paths: HashMap::new(),
+        external_crates: HashMap::new(),
+        target: Target {
+            triple: "test".to_string(),
+            target_features: vec![],
+        },
+        format_version: 61,
+    };
+    krate.index.insert(Id(1), use_item(1, "alloc_crate::io::Read"));
+    krate.index.insert(Id(2), use_item(2, "alloc_crate"));
+    krate.index.insert(Id(3), use_item(3, "core::fmt::Debug"));
+
+    let source_of = |krate: &Crate, id: u32| {
+        match &krate.index[&Id(id)].inner {
+            ItemEnum::Use(u) => u.source.clone(),
+            _ => panic!("not a Use item"),
+        }
+    };
+
+    // `alloc` not listed as external → alias left untouched
+    sysroot::normalize_use_sources(&mut krate);
+    assert_eq!(source_of(&krate, 1), "alloc_crate::io::Read");
+    assert_eq!(source_of(&krate, 3), "core::fmt::Debug");
+
+    // `alloc` external → alias rewritten, canonical paths untouched
+    krate.external_crates.insert(
+        99,
+        ExternalCrate {
+            name: "alloc".to_string(),
+            html_root_url: None,
+            path: "/liballoc.rmeta".into(),
+        },
+    );
+    sysroot::normalize_use_sources(&mut krate);
+    assert_eq!(source_of(&krate, 1), "alloc::io::Read");
+    assert_eq!(source_of(&krate, 2), "alloc");
+    assert_eq!(source_of(&krate, 3), "core::fmt::Debug");
+}
+
 // === Gated e2e: real sysroot JSON ===
 
 #[test]
@@ -140,9 +212,13 @@ fn test_api_std_sysroot_e2e() {
         .expect("api std::io should succeed");
     assert!(out.contains("// crate std"), "expected std crate header");
     assert!(
-        out.contains("pub use alloc_crate::io::Read;"),
+        out.contains("pub use alloc::io::Read;"),
         "expected io module subtree:\n{}",
         &out[..out.len().min(2000)]
+    );
+    assert!(
+        !out.contains("alloc_crate"),
+        "internal alloc_crate alias should be normalized"
     );
 
     // Leaf: re-export from alloc renders as a pub use line (cross-crate
@@ -151,7 +227,7 @@ fn test_api_std_sysroot_e2e() {
         cargo_brief::run_api_pipeline(&api_args("std", Some("io::Error")), &RemoteOpts::default())
             .expect("api std::io::Error should succeed");
     assert!(
-        out.contains("pub use alloc_crate::io::Error;"),
+        out.contains("pub use alloc::io::Error;"),
         "expected io::Error re-export leaf:\n{out}"
     );
 }

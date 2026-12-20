@@ -180,3 +180,7 @@ Verification:
   sysroot targets — measurement showed std's crate prose (214 lines)
   re-renders on every module/leaf target (`std::io::Error` output was
   100% crate docs). Summary/search never render crate docs; unaffected.
+- Post-completion tweak 2: `sysroot::normalize_use_sources` rewrites
+  rust std's internal `extern crate alloc as alloc_crate` alias (73
+  `Use.source` occurrences) to canonical `alloc::` at sysroot parse
+  time — guarded on `alloc` being listed in the JSON's `external_crates`.

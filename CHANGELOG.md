@@ -20,7 +20,8 @@ All notable changes to this project will be documented in this file.
   JSON in the toolchain sysroot. No new flags, no network access, no `cargo
   rustdoc` invocation; workspace members named like a reserved crate keep
   priority. Crate-level docs are suppressed for these targets (item and
-  module docs are unaffected). Requires
+  module docs are unaffected), and rust std's internal `alloc_crate`
+  alias is normalized to `alloc` in re-export paths. Requires
   `rustup component add rust-docs-json` (install hint is printed when
   missing).
 - **Format-version skew warning.** When a rustdoc JSON file's
