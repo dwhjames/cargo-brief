@@ -155,8 +155,12 @@ fn generate_and_parse_model(
                 path.display()
             );
         }
-        let mut krate = rustdoc_json::parse_rustdoc_json(path)
-            .with_context(|| format!("Failed to parse sysroot rustdoc JSON at '{}'", path.display()))?;
+        let mut krate = rustdoc_json::parse_rustdoc_json(path).with_context(|| {
+            format!(
+                "Failed to parse sysroot rustdoc JSON at '{}'",
+                path.display()
+            )
+        })?;
         // rust std spells alloc re-exports through an internal `alloc_crate`
         // alias; render the canonical name instead.
         sysroot::normalize_use_sources(&mut krate);
@@ -460,8 +464,8 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
     let mut sysroot_chain_cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
     // Sysroot targets skip cross-crate discovery/pre-warming (ticket R8):
     // std's root re-exports core/alloc items that would trigger cargo rustdoc.
-    let has_cross_crate = ctx.sysroot_json.is_none()
-        && cross_crate::root_has_cross_crate_reexports(&model);
+    let has_cross_crate =
+        ctx.sysroot_json.is_none() && cross_crate::root_has_cross_crate_reexports(&model);
     if has_cross_crate {
         pre_warm_cross_crate_json(&model, ctx);
     }
@@ -2150,4 +2154,3 @@ fn collect_glob_items_recursive(
         }
     }
 }
-

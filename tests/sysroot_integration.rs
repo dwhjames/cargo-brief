@@ -14,8 +14,7 @@ use cargo_brief::cli::{
 use cargo_brief::sysroot;
 
 fn fixture_json() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/mini.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini.json")
 }
 
 fn default_filter() -> FilterArgs {
@@ -74,7 +73,10 @@ fn test_is_reserved_table() {
         assert!(sysroot::is_reserved(name), "'{name}' should be reserved");
     }
     for name in ["serde", "test_fixture", "stdx", "STD", "std_detect2", ""] {
-        assert!(!sysroot::is_reserved(name), "'{name}' should not be reserved");
+        assert!(
+            !sysroot::is_reserved(name),
+            "'{name}' should not be reserved"
+        );
     }
 }
 
@@ -157,15 +159,15 @@ fn test_normalize_sysroot_alias() {
         },
         format_version: 61,
     };
-    krate.index.insert(Id(1), use_item(1, "alloc_crate::io::Read"));
+    krate
+        .index
+        .insert(Id(1), use_item(1, "alloc_crate::io::Read"));
     krate.index.insert(Id(2), use_item(2, "alloc_crate"));
     krate.index.insert(Id(3), use_item(3, "core::fmt::Debug"));
 
-    let source_of = |krate: &Crate, id: u32| {
-        match &krate.index[&Id(id)].inner {
-            ItemEnum::Use(u) => u.source.clone(),
-            _ => panic!("not a Use item"),
-        }
+    let source_of = |krate: &Crate, id: u32| match &krate.index[&Id(id)].inner {
+        ItemEnum::Use(u) => u.source.clone(),
+        _ => panic!("not a Use item"),
     };
 
     // `alloc` not listed as external → alias left untouched
@@ -246,11 +248,9 @@ fn test_api_std_cross_crate_leaf_following_e2e() {
     }
 
     // std::io::Write is defined in core (std -> alloc -> core).
-    let out = cargo_brief::run_api_pipeline(
-        &api_args("std", Some("io::Write")),
-        &RemoteOpts::default(),
-    )
-    .expect("api std::io::Write should succeed");
+    let out =
+        cargo_brief::run_api_pipeline(&api_args("std", Some("io::Write")), &RemoteOpts::default())
+            .expect("api std::io::Write should succeed");
     assert!(
         out.contains("// crate core"),
         "expected Write defined in core:\n{}",
@@ -267,11 +267,9 @@ fn test_api_std_cross_crate_leaf_following_e2e() {
     );
 
     // std::io::Read is defined in alloc (std -> alloc).
-    let out = cargo_brief::run_api_pipeline(
-        &api_args("std", Some("io::Read")),
-        &RemoteOpts::default(),
-    )
-    .expect("api std::io::Read should succeed");
+    let out =
+        cargo_brief::run_api_pipeline(&api_args("std", Some("io::Read")), &RemoteOpts::default())
+            .expect("api std::io::Read should succeed");
     assert!(
         out.contains("// crate alloc"),
         "expected Read defined in alloc:\n{}",
@@ -358,7 +356,10 @@ fn test_search_and_summary_std_sysroot_e2e() {
     };
     let out = cargo_brief::run_summary_pipeline(&args, &RemoteOpts::default())
         .expect("summary alloc should succeed");
-    assert!(out.contains("// crate alloc"), "expected alloc header:\n{out}");
+    assert!(
+        out.contains("// crate alloc"),
+        "expected alloc header:\n{out}"
+    );
 }
 
 fn search_args(crate_name: &str) -> SearchArgs {
@@ -396,7 +397,10 @@ fn test_remote_search_rejects_sysroot_names() {
     for spec in ["std", "std@1.0", "core::alloc", "alloc::vec"] {
         let err = cargo_brief::run_search_pipeline(&search_args(spec), &remote).unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("sysroot"), "'{spec}' rejection should explain:\n{msg}");
+        assert!(
+            msg.contains("sysroot"),
+            "'{spec}' rejection should explain:\n{msg}"
+        );
     }
 }
 
@@ -454,7 +458,10 @@ fn test_remote_crates_rejects_sysroot_names() {
         args.target.module_path = None;
         let err = cargo_brief::run_api_pipeline(&args, &remote).unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("sysroot"), "'{spec}' rejection should explain:\n{msg}");
+        assert!(
+            msg.contains("sysroot"),
+            "'{spec}' rejection should explain:\n{msg}"
+        );
         assert!(
             msg.contains("cargo brief api"),
             "'{spec}' rejection should point at local usage:\n{msg}"
@@ -484,7 +491,10 @@ fn test_source_subcommands_reject_sysroot_names() {
     let err = cargo_brief::run_examples_pipeline(&args, &RemoteOpts::default()).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("sysroot"), "examples rejection:\n{msg}");
-    assert!(msg.contains("cargo brief api std"), "examples rejection:\n{msg}");
+    assert!(
+        msg.contains("cargo brief api std"),
+        "examples rejection:\n{msg}"
+    );
 
     let args = TsArgs {
         crate_name: "std".to_string(),
@@ -518,5 +528,8 @@ fn test_source_subcommands_reject_sysroot_names() {
     let err = cargo_brief::run_code_pipeline(&args, &RemoteOpts::default()).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("sysroot"), "code rejection:\n{msg}");
-    assert!(msg.contains("cargo brief api std"), "code rejection:\n{msg}");
+    assert!(
+        msg.contains("cargo brief api std"),
+        "code rejection:\n{msg}"
+    );
 }

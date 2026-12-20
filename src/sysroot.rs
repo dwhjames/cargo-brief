@@ -87,8 +87,11 @@ const INTERNAL_ALIASES: [(&str, &str); 1] = [("alloc_crate", "alloc")];
 /// crate's `external_crates` — a real crate that happens to share an alias
 /// spelling is never touched.
 pub fn normalize_use_sources(krate: &mut rustdoc_types::Crate) {
-    let external: HashSet<&str> =
-        krate.external_crates.values().map(|c| c.name.as_str()).collect();
+    let external: HashSet<&str> = krate
+        .external_crates
+        .values()
+        .map(|c| c.name.as_str())
+        .collect();
     let applicable: Vec<(&str, &str)> = INTERNAL_ALIASES
         .iter()
         .copied()

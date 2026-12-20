@@ -82,14 +82,16 @@ fn follow_sysroot_use_chain_walks_chain_a_to_chain_c() {
 fn follow_sysroot_use_chain_rejects_missing_json() {
     let primary = fixture_model("chain_a");
     let mut cache = empty_cache();
-    assert!(follow_sysroot_use_chain(
-        &primary,
-        &mut cache,
-        &fixture_dir(),
-        &use_from_source("serde::Serialize"),
-        false,
-    )
-    .is_none());
+    assert!(
+        follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("serde::Serialize"),
+            false,
+        )
+        .is_none()
+    );
     assert!(cache.is_empty());
 }
 
@@ -99,14 +101,16 @@ fn follow_sysroot_use_chain_rejects_primary_crate_cycle() {
     let mut cache = empty_cache();
     // Source points back at the primary crate: visited set seeds it,
     // so this bails instead of looping.
-    assert!(follow_sysroot_use_chain(
-        &primary,
-        &mut cache,
-        &fixture_dir(),
-        &use_from_source("chain_a::io::Write"),
-        false,
-    )
-    .is_none());
+    assert!(
+        follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("chain_a::io::Write"),
+            false,
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -114,14 +118,16 @@ fn follow_sysroot_use_chain_respects_hop_cap() {
     // hop1 -> hop2 -> ... -> hop9 -> chain_c is 9 hops: over the cap.
     let primary = fixture_model("hop1");
     let mut cache = empty_cache();
-    assert!(follow_sysroot_use_chain(
-        &primary,
-        &mut cache,
-        &fixture_dir(),
-        &root_write_use("hop1"),
-        false,
-    )
-    .is_none());
+    assert!(
+        follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &root_write_use("hop1"),
+            false,
+        )
+        .is_none()
+    );
 
     // hop2 -> ... -> hop9 -> chain_c is exactly 8 hops: within the cap.
     let primary = fixture_model("hop2");
@@ -163,21 +169,18 @@ fn follow_sysroot_use_chain_rejects_glob_and_bare_crate() {
     let mut cache = empty_cache();
     let mut glob = use_from_source("chain_b::*");
     glob.is_glob = true;
-    assert!(follow_sysroot_use_chain(
-        &primary,
-        &mut cache,
-        &fixture_dir(),
-        &glob,
-        false,
-    )
-    .is_none());
+    assert!(
+        follow_sysroot_use_chain(&primary, &mut cache, &fixture_dir(), &glob, false,).is_none()
+    );
     // Bare crate name with no remaining path is not a leaf.
-    assert!(follow_sysroot_use_chain(
-        &primary,
-        &mut cache,
-        &fixture_dir(),
-        &use_from_source("chain_b"),
-        false,
-    )
-    .is_none());
+    assert!(
+        follow_sysroot_use_chain(
+            &primary,
+            &mut cache,
+            &fixture_dir(),
+            &use_from_source("chain_b"),
+            false,
+        )
+        .is_none()
+    );
 }
