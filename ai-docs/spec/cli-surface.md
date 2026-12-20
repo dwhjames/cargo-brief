@@ -91,6 +91,32 @@ Key behaviors:
 - `self` in a virtual workspace root (no package in cwd) produces: `"Cannot resolve 'self': no package found for the current directory. Are you in a package directory? (Virtual workspace roots have no package.)"`
 - A `self::` prefix in the `MODULE_PATH` second argument is stripped automatically.
 
+### Sysroot Targets 🚧 {#261218-std-sysroot-targets}
+
+Planned behavior (ticket `261218-feat-std-sysroot-json`, Phase 1): the `api`,
+`search`, and `summary` subcommands accept the sysroot crates `std`, `core`,
+`alloc`, `test`, `proc_macro`, and `std_detect` as targets. Their API surface
+is read from the `rust-docs-json` component's prebuilt JSON in the active
+toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
+`share/doc/rust/json/<name>.json`). No new flags; no network access; no
+`cargo rustdoc` invocation for these targets.
+
+- **Precedence**: workspace members win — a workspace package named `std`
+  resolves as that package, not the sysroot crate. Reserved names shadow
+  non-workspace dependencies of the same name.
+- **Visibility**: sysroot crates are external crates — `--at-mod` degenerates
+  to pub-only (see [Visibility](visibility.md)); no new visibility rules.
+- **Module paths**: `std::io`, `std::io::Error`-style targets render the
+  module subtree / leaf item like any other target.
+- **Missing component**: error with the hint `rustup component add
+  rust-docs-json --toolchain <toolchain>`.
+- **Remote mode**: `--crates <name>` rejects sysroot crate names with an
+  explanatory message (crates.io fetching is unaffected for other names).
+- **Source-dependent subcommands**: `code`, `ts`, and `examples` reject
+  sysroot targets with an explanatory message pointing at
+  `cargo brief api <name>`; `lsp` is unaffected (it never takes a package
+  target).
+
 ### Smart Leaf Resolution {#260423-smart-leaf-resolution}
 
 When the final segment of a resolved path does not name a module, the tool interprets it as a leaf item (struct, enum, trait, fn, type alias, etc.). It renders the parent module filtered to show only that item with full impl and method detail.

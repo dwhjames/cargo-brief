@@ -1,6 +1,10 @@
 ---
 title: "Standard library exploration via rust-docs-json sysroot component"
-status: todo
+status: ready
+plans:
+  phase1: 2026-12/19-1545.std-sysroot-json
+spec:
+  - 261218-std-sysroot-targets
 related:
   261218-chore-rustdoc-types-061-upgrade: sysroot JSON parses cleanly under rustdoc-types 0.61 (fmt 61, stability data preserved; added warn-only format_version guard)
 ---
