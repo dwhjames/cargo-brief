@@ -126,6 +126,17 @@ in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
   `cargo brief api <name>`; `lsp` is unaffected (it never takes a package
   target).
 
+### Sysroot Cross-Crate Following 🚧 {#261219-sysroot-cross-crate-following}
+
+🚧 Planned (ticket `261219-feat-sysroot-cross-crate-following`, Phase 1):
+leaf targets that are re-exports from another sysroot crate are followed
+through the chain to the definition in a single invocation — e.g.
+`api std::io::Write` renders the `Write` trait from `core` (via `alloc`)
+with a `// crate core` header. Only sources resolving to a sysroot JSON
+file are followed (hop cap 8, cycle-protected); other external sources
+still render as `pub use` lines. Module targets keep rendering `pub use`
+lines, and `search`/`summary` behaviour is unchanged.
+
 ### Smart Leaf Resolution {#260423-smart-leaf-resolution}
 
 When the final segment of a resolved path does not name a module, the tool interprets it as a leaf item (struct, enum, trait, fn, type alias, etc.). It renders the parent module filtered to show only that item with full impl and method detail.

@@ -1,6 +1,10 @@
 ---
 title: "Follow re-export chains across sysroot crates (std → alloc → core)"
-status: todo
+status: ready
+plans:
+  phase1: 2026-12/19-2241.sysroot-cross-crate-following
+spec:
+  - 261219-sysroot-cross-crate-following
 related:
   261218-feat-std-sysroot-json: Phase 1 deferred cross-crate following (Decision #3 / out-of-scope #1); this ticket implements the limited sysroot-local form
 ---
@@ -59,19 +63,22 @@ sysroot chains) is preserved; only the mechanism changes.
 - **R6.** `search` / `summary` behavior on sysroot targets unchanged
   unless the design phase decides otherwise.
 
-## Open design questions (resolve in plan mode)
+## Decisions (resolved 2026-12-19, plan mode)
 
-1. **Module targets**: does `std::io` inline re-exported items (as glob
-   expansion does for local crates), or stay `pub use` lines? Output-size
-   tradeoff: inlining all 34 alloc re-exports of `io` is a very different
-   output than today's.
-2. **Crate headers**: a rendered definition comes from e.g. core.json —
-   does the output carry `// crate std` (the queried target) or
-   `// crate core` (the defining crate)? Precedent: existing cross-crate
-   module resolution renders the resolved model's header.
-3. **Memoization lifetime**: per-run cache of parsed chain crates — where
-   does it live (`PipelineContext`? a run-scoped map threaded through the
-   render path)?
+1. **Leaf-only.** Module targets (`std::io`) keep `pub use` lines. The
+   frustration this ticket addresses is leaf lookups (`std::io::Write`,
+   `std::io::Read`) redirecting across crates; module inlining would need
+   a new module-scoped renderer (existing inlining helpers are root-only
+   and glob-only) and would balloon output (34 re-exports in `std::io`).
+2. **Defining-crate header.** Render against the defining crate's model,
+   so `std::io::Write` carries `// crate core` — matching the existing
+   cross-crate module resolution branch, no header override needed.
+3. **Cache local to `run_shared_api_pipeline`.** A
+   `HashMap<String, (CrateModel, ReachableInfo)>` owned by the single api
+   pipeline call; `PipelineContext` is immutable and `CrateModel` is not
+   `Clone`, so a context field would need interior mutability for no
+   benefit (search/summary stay unchanged per R6). JSON dir = parent of
+   `ctx.sysroot_json`.
 
 ## Out of scope
 
