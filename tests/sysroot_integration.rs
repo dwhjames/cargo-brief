@@ -1,0 +1,324 @@
+//! Sysroot JSON integration tests (ticket `261218-feat-std-sysroot-json`).
+//!
+//! Covers reserved-name resolution, the injectable-dir `find_json` seam,
+//! workspace priority, remote/source-driven rejections, and gated e2e
+//! rendering against the real `rust-docs-json` component (skipped when the
+//! component is absent).
+
+use std::path::PathBuf;
+
+use cargo_brief::cli::{
+    ApiArgs, CodeArgs, ExamplesArgs, FilterArgs, GlobalArgs, RemoteOpts, SearchArgs, SummaryArgs,
+    TargetArgs, TsArgs,
+};
+use cargo_brief::sysroot;
+
+fn fixture_json() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mini.json")
+}
+
+fn default_filter() -> FilterArgs {
+    FilterArgs {
+        no_structs: false,
+        no_enums: false,
+        no_traits: false,
+        no_functions: false,
+        no_aliases: false,
+        no_constants: false,
+        no_unions: false,
+        no_macros: false,
+        no_docs: false,
+        no_crate_docs: false,
+        doc_lines: None,
+        compact: false,
+        verbose_metadata: false,
+        all: false,
+        no_feature_gates: false,
+    }
+}
+
+fn api_args(crate_name: &str, module_path: Option<&str>) -> ApiArgs {
+    ApiArgs {
+        target: TargetArgs {
+            crate_name: crate_name.to_string(),
+            module_path: module_path.map(str::to_string),
+            at_package: None,
+            at_mod: None,
+            manifest_path: Some("test_fixture/Cargo.toml".to_string()),
+        },
+        filter: default_filter(),
+        global: GlobalArgs {
+            toolchain: "nightly".to_string(),
+            verbose: false,
+        },
+        depth: 1,
+        recursive: false,
+        no_expand_glob: false,
+    }
+}
+
+/// Whether the `rust-docs-json` component is installed for `toolchain`.
+fn sysroot_component_available(toolchain: &str) -> bool {
+    sysroot::json_dir_for_toolchain(toolchain)
+        .ok()
+        .and_then(|dir| sysroot::find_json(&dir, "std").ok())
+        .is_some()
+}
+
+// === Unit: reserved-name table ===
+
+#[test]
+fn test_is_reserved_table() {
+    for name in sysroot::RESERVED {
+        assert!(sysroot::is_reserved(name), "'{name}' should be reserved");
+    }
+    for name in ["serde", "test_fixture", "stdx", "STD", "std_detect2", ""] {
+        assert!(!sysroot::is_reserved(name), "'{name}' should not be reserved");
+    }
+}
+
+// === Unit: find_json (injectable dir) ===
+
+#[test]
+fn test_find_json_locates_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture_json(), dir.path().join("mini.json")).unwrap();
+
+    let path = sysroot::find_json(dir.path(), "mini").unwrap();
+    assert_eq!(path, dir.path().join("mini.json"));
+    assert!(path.is_file());
+}
+
+#[test]
+fn test_find_json_missing_file_has_component_hint() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let err = sysroot::find_json(dir.path(), "std").unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("rustup component add rust-docs-json"),
+        "missing file should carry the install hint:\n{msg}"
+    );
+    assert!(
+        msg.contains("std"),
+        "error should name the missing crate:\n{msg}"
+    );
+}
+
+#[test]
+fn test_json_dir_bad_toolchain_has_install_hint() {
+    let err = sysroot::json_dir_for_toolchain("definitely-not-a-toolchain").unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("rustup toolchain install definitely-not-a-toolchain"),
+        "bad toolchain should carry the install hint:\n{msg}"
+    );
+}
+
+// === Gated e2e: real sysroot JSON ===
+
+#[test]
+fn test_api_std_sysroot_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // Root render
+    let out = cargo_brief::run_api_pipeline(&api_args("std", None), &RemoteOpts::default())
+        .expect("api std should succeed");
+    assert!(out.contains("// crate std"), "expected std crate header");
+    assert!(out.len() > 100, "expected non-empty output");
+
+    // Module subtree: io-specific re-export lines (root render collapses modules)
+    let out = cargo_brief::run_api_pipeline(&api_args("std", Some("io")), &RemoteOpts::default())
+        .expect("api std::io should succeed");
+    assert!(out.contains("// crate std"), "expected std crate header");
+    assert!(
+        out.contains("pub use alloc_crate::io::Read;"),
+        "expected io module subtree:\n{}",
+        &out[..out.len().min(2000)]
+    );
+
+    // Leaf: re-export from alloc renders as a pub use line (cross-crate
+    // following into std is deferred per ticket)
+    let out =
+        cargo_brief::run_api_pipeline(&api_args("std", Some("io::Error")), &RemoteOpts::default())
+            .expect("api std::io::Error should succeed");
+    assert!(
+        out.contains("pub use alloc_crate::io::Error;"),
+        "expected io::Error re-export leaf:\n{out}"
+    );
+}
+
+#[test]
+fn test_search_and_summary_std_sysroot_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    let args = SearchArgs {
+        crate_name: "std".to_string(),
+        patterns: vec!["HashMap".to_string()],
+        filter: default_filter(),
+        global: GlobalArgs {
+            toolchain: "nightly".to_string(),
+            verbose: false,
+        },
+        at_package: None,
+        at_mod: None,
+        manifest_path: Some("test_fixture/Cargo.toml".to_string()),
+        limit: None,
+        methods_of: None,
+        search_kind: None,
+        members: false,
+        in_params: None,
+        in_returns: None,
+    };
+    let out = cargo_brief::run_search_pipeline(&args, &RemoteOpts::default())
+        .expect("search std should succeed");
+    assert!(
+        out.contains("HashMap"),
+        "expected HashMap hits in std search:\n{out}"
+    );
+
+    let args = SummaryArgs {
+        target: TargetArgs {
+            crate_name: "alloc".to_string(),
+            module_path: None,
+            at_package: None,
+            at_mod: None,
+            manifest_path: Some("test_fixture/Cargo.toml".to_string()),
+        },
+        global: GlobalArgs {
+            toolchain: "nightly".to_string(),
+            verbose: false,
+        },
+    };
+    let out = cargo_brief::run_summary_pipeline(&args, &RemoteOpts::default())
+        .expect("summary alloc should succeed");
+    assert!(out.contains("// crate alloc"), "expected alloc header:\n{out}");
+}
+
+// === Workspace priority (ticket R5) ===
+
+#[test]
+fn test_workspace_member_named_std_takes_priority() {
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ws.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"std\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(ws.path().join("std/src")).unwrap();
+    std::fs::write(
+        ws.path().join("std/Cargo.toml"),
+        "[package]\nname = \"std\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path().join("std/src/lib.rs"),
+        "//! Local stand-in for the sysroot std.\n\n/// A member-local marker type.\npub struct LocalMarker;\n",
+    )
+    .unwrap();
+
+    let manifest = ws.path().join("Cargo.toml");
+    let mut args = api_args("std", None);
+    args.target.manifest_path = Some(manifest.to_string_lossy().into_owned());
+
+    let out = cargo_brief::run_api_pipeline(&args, &RemoteOpts::default())
+        .expect("workspace member 'std' should resolve");
+    assert!(
+        out.contains("LocalMarker"),
+        "workspace member should render, not sysroot:\n{out}"
+    );
+    assert!(
+        !out.contains("The Rust Standard Library"),
+        "sysroot std docs should not appear for a workspace member"
+    );
+}
+
+// === Remote rejection (ticket R6) ===
+
+#[test]
+fn test_remote_crates_rejects_sysroot_names() {
+    let remote = RemoteOpts {
+        crates: true,
+        features: None,
+        no_default_features: false,
+        no_cache: false,
+    };
+
+    for spec in ["std", "std@1.0", "core::alloc"] {
+        let mut args = api_args(spec, None);
+        args.target.module_path = None;
+        let err = cargo_brief::run_api_pipeline(&args, &remote).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("sysroot"), "'{spec}' rejection should explain:\n{msg}");
+        assert!(
+            msg.contains("cargo brief api"),
+            "'{spec}' rejection should point at local usage:\n{msg}"
+        );
+    }
+}
+
+// === Source-driven subcommand rejection (ticket R7) ===
+
+#[test]
+fn test_source_subcommands_reject_sysroot_names() {
+    let manifest = Some("test_fixture/Cargo.toml".to_string());
+    let global = GlobalArgs {
+        toolchain: "nightly".to_string(),
+        verbose: false,
+    };
+
+    let args = ExamplesArgs {
+        crate_name: "std".to_string(),
+        patterns: vec![],
+        global: global.clone(),
+        manifest_path: manifest.clone(),
+        context: "2".to_string(),
+        tests: None,
+        benches: None,
+    };
+    let err = cargo_brief::run_examples_pipeline(&args, &RemoteOpts::default()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("sysroot"), "examples rejection:\n{msg}");
+    assert!(msg.contains("cargo brief api std"), "examples rejection:\n{msg}");
+
+    let args = TsArgs {
+        crate_name: "std".to_string(),
+        query: "(source_file) @f".to_string(),
+        global: global.clone(),
+        manifest_path: manifest.clone(),
+        captures: false,
+        context: "0".to_string(),
+        src_only: false,
+        limit: None,
+        quiet: false,
+    };
+    let err = cargo_brief::run_ts_pipeline(&args, &RemoteOpts::default()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("sysroot"), "ts rejection:\n{msg}");
+    assert!(msg.contains("cargo brief api std"), "ts rejection:\n{msg}");
+
+    let args = CodeArgs {
+        args: vec!["std".to_string(), "fn".to_string(), "foo".to_string()],
+        global,
+        manifest_path: manifest,
+        src_only: false,
+        no_deps: true,
+        all_deps: false,
+        limit: None,
+        quiet: false,
+        refs: false,
+        refs_only: false,
+        in_type: None,
+    };
+    let err = cargo_brief::run_code_pipeline(&args, &RemoteOpts::default()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("sysroot"), "code rejection:\n{msg}");
+    assert!(msg.contains("cargo brief api std"), "code rejection:\n{msg}");
+}

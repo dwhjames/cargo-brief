@@ -12,6 +12,7 @@ pub mod resolve;
 pub mod rustdoc_json;
 pub mod search;
 pub mod summary;
+pub mod sysroot;
 pub mod ts;
 
 /// Clean cached remote crate workspaces. Empty spec = all.
@@ -109,36 +110,71 @@ struct PipelineContext {
     available_packages: LockfilePackages,
     /// Pre-computed crate header with version + features (remote api only).
     crate_header: Option<String>,
+    /// Prebuilt rustdoc JSON from the sysroot `rust-docs-json` component.
+    /// When set, the model is parsed directly from this file — no cargo
+    /// rustdoc invocation, no bincode sidecar (sysroot is read-only).
+    sysroot_json: Option<PathBuf>,
     /// Holds the remote workspace alive (TempDir drops on scope exit).
     _workspace: Option<remote::WorkspaceDir>,
+}
+
+/// Attach sysroot JSON for a reserved target name that is not a workspace
+/// member. Workspace members keep priority (ticket R5): a local package
+/// named `std` never reaches the sysroot branch.
+///
+/// Discovery is eager so missing-component errors surface at resolution
+/// time rather than mid-pipeline.
+fn attach_sysroot_if_reserved(
+    package_name: &str,
+    is_workspace_member: bool,
+    toolchain: &str,
+) -> Result<Option<PathBuf>> {
+    if !sysroot::is_reserved(package_name) || is_workspace_member {
+        return Ok(None);
+    }
+    let dir = sysroot::json_dir_for_toolchain(toolchain)?;
+    Ok(Some(sysroot::find_json(&dir, package_name)?))
 }
 
 /// Generate rustdoc JSON, parse it (bincode-cached), build CrateModel, compute visibility.
 fn generate_and_parse_model(
     ctx: &PipelineContext,
 ) -> Result<(CrateModel, bool, Option<ReachableInfo>)> {
-    if ctx.verbose {
+    if ctx.verbose && ctx.sysroot_json.is_none() {
         eprintln!(
             "[cargo-brief] Running cargo rustdoc for '{}'...",
             ctx.package_name
         );
     }
-    let json_path = rustdoc_json::generate_rustdoc_json(
-        &ctx.package_name,
-        &ctx.toolchain,
-        ctx.manifest_path.as_deref(),
-        true, // always document private items
-        &ctx.target_dir,
-        ctx.verbose,
-        ctx.use_cache,
-    )
-    .with_context(|| format!("Failed to generate rustdoc JSON for '{}'", ctx.package_name))?;
+    // Sysroot targets parse the component's prebuilt JSON directly: no cargo
+    // rustdoc, no cache sidecar (read-only sysroot; parse cost is ~50-170ms).
+    let krate = if let Some(path) = &ctx.sysroot_json {
+        if ctx.verbose {
+            eprintln!(
+                "[cargo-brief] Parsing sysroot rustdoc JSON at '{}'...",
+                path.display()
+            );
+        }
+        rustdoc_json::parse_rustdoc_json(path)
+            .with_context(|| format!("Failed to parse sysroot rustdoc JSON at '{}'", path.display()))?
+    } else {
+        let json_path = rustdoc_json::generate_rustdoc_json(
+            &ctx.package_name,
+            &ctx.toolchain,
+            ctx.manifest_path.as_deref(),
+            true, // always document private items
+            &ctx.target_dir,
+            ctx.verbose,
+            ctx.use_cache,
+        )
+        .with_context(|| format!("Failed to generate rustdoc JSON for '{}'", ctx.package_name))?;
 
-    if ctx.verbose {
-        eprintln!("[cargo-brief] Parsing rustdoc JSON...");
-    }
-    let krate = rustdoc_json::parse_rustdoc_json_cached(&json_path)
-        .with_context(|| format!("Failed to parse rustdoc JSON at '{}'", json_path.display()))?;
+        if ctx.verbose {
+            eprintln!("[cargo-brief] Parsing rustdoc JSON...");
+        }
+        rustdoc_json::parse_rustdoc_json_cached(&json_path)
+            .with_context(|| format!("Failed to parse rustdoc JSON at '{}'", json_path.display()))?
+    };
     let model = CrateModel::from_crate(krate);
 
     let same_crate = match &ctx.observer_package {
@@ -192,6 +228,11 @@ fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
         rustdoc_json::load_lockfile_packages(args.target.manifest_path.as_deref());
 
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.target.manifest_path.clone(),
@@ -205,6 +246,7 @@ fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -230,6 +272,7 @@ fn build_remote_context_api(
     };
 
     let (name, _) = remote::parse_crate_spec(actual_spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
@@ -283,13 +326,48 @@ fn build_remote_context_api(
         workspace_members: HashSet::new(), // remote has no workspace
         available_packages,
         crate_header,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
 }
 
+/// Reject `-C <reserved-name>`: sysroot crates are local-only concepts served
+/// by the `rust-docs-json` component; `--crates` fetches from crates.io.
+fn reject_remote_sysroot(name: &str) -> Result<()> {
+    if sysroot::is_reserved(name) {
+        bail!(
+            "'{name}' is a sysroot crate provided by the local rust-docs-json \
+             component and cannot be fetched via -C (crates.io).\n\
+             Use it as a local target instead: cargo brief api {name}"
+        );
+    }
+    Ok(())
+}
+
+/// Reject sysroot targets for source-driven subcommands (`examples`, `ts`,
+/// `code`): they read crate source files, which the `rust-docs-json`
+/// component does not ship.
+fn reject_source_sysroot(
+    subcommand: &str,
+    target: &str,
+    metadata: &resolve::CargoMetadataInfo,
+) -> Result<()> {
+    if sysroot::is_reserved(target) && !metadata.workspace_packages.iter().any(|p| p == target) {
+        bail!(
+            "'{target}' is a sysroot crate; '{subcommand}' reads crate source \
+             files, which the rust-docs-json component does not ship.\n\
+             Use the JSON-driven subcommand instead: cargo brief api {target}"
+        );
+    }
+    Ok(())
+}
+
 fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<String> {
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
-    let has_cross_crate = cross_crate::root_has_cross_crate_reexports(&model);
+    // Sysroot targets skip cross-crate discovery/pre-warming (ticket R8):
+    // std's root re-exports core/alloc items that would trigger cargo rustdoc.
+    let has_cross_crate = ctx.sysroot_json.is_none()
+        && cross_crate::root_has_cross_crate_reexports(&model);
     if has_cross_crate {
         pre_warm_cross_crate_json(&model, ctx);
     }
@@ -312,14 +390,19 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     "[cargo-brief] Module '{module_path}' not found locally, trying cross-crate resolution..."
                 );
             }
-            if let Some(resolution) = cross_crate::resolve_cross_crate_module(
-                &model,
-                module_path,
-                &ctx.toolchain,
-                ctx.manifest_path.as_deref(),
-                &ctx.target_dir,
-                ctx.verbose,
-            ) {
+            let resolution = if ctx.sysroot_json.is_none() {
+                cross_crate::resolve_cross_crate_module(
+                    &model,
+                    module_path,
+                    &ctx.toolchain,
+                    ctx.manifest_path.as_deref(),
+                    &ctx.target_dir,
+                    ctx.verbose,
+                )
+            } else {
+                None // sysroot targets stay within the sysroot JSON (ticket R8)
+            };
+            if let Some(resolution) = resolution {
                 let sub_reachable = Some(compute_reachable_set(&resolution.model));
                 let mut output = render::render_module_api(
                     &resolution.model,
@@ -446,6 +529,9 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
 }
 
 /// Render module API + expand globs.
+///
+/// Glob expansion is a cross-crate following operation: sysroot targets skip
+/// it so no `cargo rustdoc` runs for the re-exported crates (ticket R2/R8).
 fn render_and_expand_globs(
     model: &CrateModel,
     module_path: Option<&str>,
@@ -466,6 +552,9 @@ fn render_and_expand_globs(
         same_crate,
         reachable,
     );
+    if ctx.sysroot_json.is_some() {
+        return Ok(output);
+    }
     let result = expand_glob_reexports(
         model,
         module_path,
@@ -539,6 +628,11 @@ fn build_local_context_search(args: &SearchArgs) -> Result<PipelineContext> {
 
     let available_packages = rustdoc_json::load_lockfile_packages(args.manifest_path.as_deref());
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.manifest_path.clone(),
@@ -552,6 +646,7 @@ fn build_local_context_search(args: &SearchArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -562,6 +657,7 @@ fn build_remote_context_search(
     remote: &RemoteOpts,
 ) -> Result<PipelineContext> {
     let (name, _) = remote::parse_crate_spec(spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
@@ -608,6 +704,7 @@ fn build_remote_context_search(
         workspace_members: HashSet::new(),
         available_packages,
         crate_header: None,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
 }
@@ -657,7 +754,8 @@ fn run_shared_search_pipeline(ctx: &PipelineContext, args: &SearchArgs) -> Resul
     let mut output = local_output.output;
 
     // Cross-crate search: build unified index, search with accessible paths
-    if cross_crate::root_has_cross_crate_reexports(&model) {
+    // (skipped for sysroot targets — ticket R8).
+    if ctx.sysroot_json.is_none() && cross_crate::root_has_cross_crate_reexports(&model) {
         pre_warm_cross_crate_json(&model, ctx);
         if ctx.verbose {
             eprintln!("[cargo-brief] Building cross-crate accessible path index...");
@@ -750,6 +848,7 @@ pub fn run_examples_pipeline(args: &ExamplesArgs, remote: &RemoteOpts) -> Result
         // Local path
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("examples", &args.crate_name, &metadata)?;
 
         let (pkg_name, source_root) = if args.crate_name == "self" {
             let pkg = metadata.current_package.as_ref().ok_or_else(|| {
@@ -829,6 +928,7 @@ pub fn run_ts_pipeline(args: &TsArgs, remote: &RemoteOpts) -> Result<String> {
     } else {
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("ts", &args.crate_name, &metadata)?;
 
         let (_pkg_name, source_root) = if args.crate_name == "self" {
             let pkg = metadata.current_package.as_ref().ok_or_else(|| {
@@ -940,6 +1040,7 @@ pub fn run_code_pipeline(args: &CodeArgs, remote: &RemoteOpts) -> Result<String>
     } else {
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("code", &resolved.target, &metadata)?;
 
         if resolved.target == "self" {
             // "self" → all workspace members
@@ -1200,6 +1301,11 @@ fn build_local_context_summary(args: &SummaryArgs) -> Result<PipelineContext> {
     let available_packages =
         rustdoc_json::load_lockfile_packages(args.target.manifest_path.as_deref());
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.target.manifest_path.clone(),
@@ -1213,6 +1319,7 @@ fn build_local_context_summary(args: &SummaryArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -1236,6 +1343,7 @@ fn build_remote_context_summary(
     };
 
     let (name, _) = remote::parse_crate_spec(actual_spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
@@ -1289,6 +1397,7 @@ fn build_remote_context_summary(
         workspace_members: HashSet::new(),
         available_packages,
         crate_header,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
 }
@@ -1304,7 +1413,11 @@ fn run_shared_summary_pipeline(ctx: &PipelineContext) -> Result<String> {
     );
 
     // Cross-crate: if facade and no module scoping, build accessible-path index
-    if ctx.module_path.is_none() && cross_crate::root_has_cross_crate_reexports(&model) {
+    // (skipped for sysroot targets — ticket R8).
+    if ctx.module_path.is_none()
+        && ctx.sysroot_json.is_none()
+        && cross_crate::root_has_cross_crate_reexports(&model)
+    {
         pre_warm_cross_crate_json(&model, ctx);
         if ctx.verbose {
             eprintln!("[cargo-brief] Building cross-crate accessible path index...");

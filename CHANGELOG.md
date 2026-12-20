@@ -14,6 +14,13 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Standard library exploration.** `cargo brief api/search/summary` now
+  accept the sysroot crates `std`, `core`, `alloc`, `test`, `proc_macro`, and
+  `std_detect` as targets, read from the `rust-docs-json` component's prebuilt
+  JSON in the toolchain sysroot. No new flags, no network access, no `cargo
+  rustdoc` invocation; workspace members named like a reserved crate keep
+  priority. Requires `rustup component add rust-docs-json` (install hint is
+  printed when missing).
 - **Format-version skew warning.** When a rustdoc JSON file's
   `format_version` differs from the parser's, a warning is printed to stderr
   instead of failing silently.
