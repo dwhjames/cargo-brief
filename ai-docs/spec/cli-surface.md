@@ -126,9 +126,9 @@ in the active toolchain's sysroot (`rustc +<toolchain> --print sysroot` →
   `cargo brief api <name>`; `lsp` is unaffected (it never takes a package
   target).
 
-### Sysroot Cross-Crate Following 🚧 {#261219-sysroot-cross-crate-following}
+### Sysroot Cross-Crate Following {#261219-sysroot-cross-crate-following}
 
-🚧 Planned (ticket `261219-feat-sysroot-cross-crate-following`, Phase 1):
+(ticket `261219-feat-sysroot-cross-crate-following`, Phase 1):
 leaf targets that are re-exports from another sysroot crate are followed
 through the chain to the definition in a single invocation — e.g.
 `api std::io::Write` renders the `Write` trait from `core` (via `alloc`)

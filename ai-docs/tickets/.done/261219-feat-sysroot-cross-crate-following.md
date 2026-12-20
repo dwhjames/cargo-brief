@@ -1,6 +1,7 @@
 ---
 title: "Follow re-export chains across sysroot crates (std → alloc → core)"
-status: ready
+status: done
+completed: 2026-12-19
 plans:
   phase1: 2026-12/19-2241.sysroot-cross-crate-following
 spec:
@@ -105,6 +106,26 @@ for api leaf/module targets with the constraints in R1–R6.
   chain mechanics; component-gated e2e for the real std chain).
 - `cargo brief api std::io::Write` renders the trait definition; the
   phase-1 sysroot test suite stays green.
+
+### Result (961f00a) - 2026-12-19
+
+Implemented per plan `2026-12/19-2241.sysroot-cross-crate-following`:
+`follow_sysroot_use_chain` + lazy `HashMap<String, (CrateModel, ReachableInfo)>`
+cache local to `run_shared_api_pipeline`, hooked only into the api leaf
+fallback (leaf-only, defining-crate header, hop cap 8, visited-set cycle
+protection, `pub use` fallback on any chain failure). Module targets keep
+`pub use` lines; `search`/`summary` unchanged.
+
+Deviations from plan: followability is gated on `sysroot::find_json`
+existence in the sysroot json dir rather than an `is_reserved` check (R2
+wording), which also made the helper unit-testable with non-reserved
+fixtures. Tests: 4 helper unit tests against generated
+`chain_a → chain_b → chain_c` fixtures plus component-gated e2e
+(`std::io::Write` → `// crate core`, `Read` → `alloc`, `Error` → `core`,
+`std::io` module still `pub use`). Full `cargo test` green (one
+`subprocess_integration` failure under full-suite load passed on rerun;
+pre-existing flake), `cargo clippy --lib --test sysroot_integration`
+clean, `cargo build` clean.
 
 ## Evidence (2026-12-19, nightly-aarch64-apple-darwin, component installed)
 
