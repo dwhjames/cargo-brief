@@ -4,31 +4,15 @@
 
 Read at every session start, before other action:
 
-1. **Preamble** - read `ai-docs/_index.md`; keep only context a session must not re-derive.
-2. **Local** - read `ai-docs/_index.local.md` if present; it is .gitignored machine context.
-3. **Project arc** - run `git log --oneline --graph -50`.
-4. **Recent history** - run `git log -10` for `## AI Context` rationale.
+1. **Preamble** - repo identity, project map/topology, and canonical flows live in this file's `## Project Orientation` section below; read the `repo` note layer at `ai-docs/ws-notes/` (one file per key) for volatile session context, `ai-docs/manuals/` for procedures, and the ticket status directories for current work. Keep only context a session must not re-derive.
+2. **Project arc** - run `git log --oneline --graph -50`.
+3. **Binding anchor** - when the task touches a topic declared under `## Workflow` -> `### Binding Anchor`, read the declared anchor before answering or editing.
 
 ## Response Discipline
 
 - **Evidence before claims.** Run verification and read output before stating success.
 - **No performative agreement.** Restate the requirement, verify, then act or push back.
 - **Actions over words.** Prefer "Fixed. [what changed]" or the diff. Skip filler.
-
-## Code Standards
-
-1. **Simplicity.** Write the simplest code that works. Implement fully when the spec is
-   clear — judge scope by AI effort, not human-hours.
-2. **Surgical changes.** Change only what the task requires. Follow existing style. Every
-   changed line must trace to the request.
-3. **Responsibility check.** As you implement, ask whether each change
-   keeps the module's role clean. Split when responsibility drifts.
-4. **Module structure.** Split files at ~300 lines. Extract an entry file
-   (e.g. `mod.rs`, `index.ts`, `__init__.py`) containing doc comments and public
-   re-exports only — reading it alone conveys the module's interface.
-5. **Hot-path performance.** In performance-critical paths, prefer minimal allocation
-   and data locality over convenience abstractions. Apply only when benefit clearly
-   outweighs complexity cost.
 
 ## Workflow
 
@@ -40,6 +24,43 @@ Read at every session start, before other action:
   cross-module interface changes, anything that changes observable behavior.
 - **Always ask**: Deleting existing functionality, changing protocol/API semantics,
   modifying persistence schema.
+
+### Implementation Conventions
+
+| paths | manual |
+|-------|--------|
+| `src/cli.rs`, `src/lib.rs`, `src/render.rs`, `src/cross_crate.rs`, `src/search.rs`, `src/summary.rs`, `src/remote.rs`, `src/resolve.rs`, `src/rustdoc_json.rs`, `src/lsp/` | `ai-docs/manuals/extension-recipes.md` |
+| `tests/`, `test_fixture/`, `test_workspace/` | `ai-docs/manuals/testing.md` |
+
+A worker reads the manual of every row whose `paths` match a file the
+ticket names or the change touches, before editing those paths; review
+treats a change that contradicts a cited manual as a finding.
+
+### Binding Anchor
+
+<!-- Optional. Names one ticket a lead must read before answering or editing
+     when the task touches one of the topics. When the project declares one,
+     add a `text` code fence here holding both keys, each at the start of its
+     own line:
+
+       anchor: ai-docs/tickets/<status>/<stem>.md
+       topics: [comma-separated topics]
+
+     Both keys are required; an empty section, a section carrying only one
+     key, or no section at all declares no anchor. Leave the section empty
+     until the project declares one, and delete it when it declares none. -->
+
+### Review Policy
+
+Master is the single track; `cargo test` requires nightly rustdoc (network
+tests are `#[ignore]`).
+
+```text
+review-track: master
+release-boundary: none
+rendezvous-backend: canary
+full-suite: cargo test
+```
 
 ### Commit Rules
 
@@ -57,12 +78,7 @@ Auto-create one commit per logical unit. Include `## AI Context` explaining why 
 ## Ticket Updates                          # optional - ticket-driven only
 - <ticket-stem>[: <optional-label>]
   > Forward: <future-phase finding>
-
-## Spec                                    # optional - omit when none
-- <spec-stem>
 ```
-
-When a spec heading `{#slug}` changes, include `renamed-spec: <old-stem> -> <new-stem>`.
 
 ### Context Window Discipline
 
@@ -71,41 +87,35 @@ When a spec heading `{#slug}` changes, include `renamed-spec: <old-stem> -> <new
 
 ## Architecture Rules
 
-1. **Visibility is the core feature.** All filtering must respect `--at-mod` / `--at-package`
-   semantics. Never show items that wouldn't compile if `use`d from the observer's position.
-2. **Output is pseudo-Rust for LLMs.** Not machine-parseable JSON. Must be valid enough for
-   syntax highlighters but function bodies are replaced with `;` and hidden fields with `..`.
-3. **Single cargo metadata call.** `resolve::load_cargo_metadata()` is the single source of
-   truth for workspace info, target dir, and package resolution. No redundant subprocess calls.
-4. **Nightly rustdoc JSON backend.** Always invoke `cargo +nightly rustdoc` with
-   `--output-format json -Z unstable-options --document-private-items`.
+1. **Visibility is the core feature.** All filtering must respect `--at-mod` / `--at-package` semantics and never show items that wouldn't compile if `use`d from the observer's position.
+2. **Output is pseudo-Rust for LLMs.** Emit syntax-highlighter-valid pseudo-Rust (not machine-parseable JSON) with function bodies replaced by `;` and hidden fields by `..`.
+3. **Single cargo metadata call.** Use `resolve::load_cargo_metadata()` as the single source of truth for workspace info, target dir, and package resolution, avoiding redundant subprocess calls outside the sanctioned full-dependency exceptions in `ai-docs/manuals/extension-recipes.md`.
+4. **Nightly rustdoc JSON backend.** Always invoke `cargo +nightly rustdoc` with `--output-format json -Z unstable-options --document-private-items`.
+
+## Project Orientation
+
+- **Repo identity.** Single-crate Rust CLI/library (cargo-brief) that extracts and renders a crate's visibility-aware API surface as pseudo-Rust documentation for AI coding agents.
+- **Project map / topology.** Entry orchestration in `src/lib.rs` and CLI dispatch in `src/main.rs` / `src/cli.rs`; core rustdoc JSON & rendering modules in `src/` (resolve, rustdoc_json, model, render, search, summary, cross_crate, remote, examples, ts, code, cfg_parse, lsp/); test fixtures in `test_fixture/` and `test_workspace/`; procedures and conventions in `ai-docs/manuals/`, external facts in `ai-docs/ref/`, release config in `ai-docs/ship/cargo-brief.md`, and archived docs in `ai-docs/.old/`.
+- **Canonical flows.** Subcommands: api, search, summary, examples, ts, code, features, clean, and `lsp {touch|stop|status|references|blast-radius|call-hierarchy}` (all pipelines take `(args, &RemoteOpts)`; `-C` targets crates.io); build/test commands live in `ai-docs/manuals/testing.md` and release steps in `ai-docs/ship/cargo-brief.md`.
 
 ## Project Knowledge
 
 - Project state and cross-session context live in `ai-docs/`.
-- Workflow shape and plugin-less maintenance guidance live in `ai-docs/WORKFLOW.md`; it is explanatory and does not override ws runtime or MCP parser behavior.
-- Before creating or editing tickets, load the write-ticket workflow skill for conventions.
-- Reference tickets by **stem only** (e.g., `260115-feat-foo-bar`), never by
-  full path — stems stay stable across status moves.
-- Check `## Ticket Queue` in `ai-docs/_index.md` before starting implementation; it lists `ready/` work only.
-- To check ticket completion or prior phase results, use `git log --grep=<ticket-stem>`
-  and look for `## Ticket Updates` sections in matching commits.
-- **Language:** All AI-authored artifacts — documents, plans, commit messages, ticket entries,
-  `### Result` entries, and inline code comments - must be in English regardless of
-  conversation language. Human-facing UI strings are exempt.
-- **Tickets** (`ai-docs/tickets/<status>/YYMMDD-<category>-<name>.md`) track substantial features.
-  `YYMMDD` is the **creation date**; it never changes when the ticket moves between statuses.
-  Categories: `bug`, `feat`, `refactor`, `chore`, `research`.
-  - Frontmatter requires `title` and `status`. Add `plans:` for phases with existing plan
-    documents. Add `completed: YYYY-MM-DD` on move to `.done/`. Add `parent:` for epic sub-tickets where applicable.
-  - Active status is directory-based: `idea/` -> `todo/` -> `ready/`. Archive status is `.done/` or `.dropped/`.
-  - Phases requiring non-trivial design before coding are marked **(plan mode)** — use
-    `EnterPlanMode`, explore + design, get user approval, then `ExitPlanMode` to implement.
-  - After completing a ticket phase, append a `### Result (<short-hash>) - YY-MM-DD` subsection
-    recording what was implemented, deviations from the plan, and key findings for future phases.
+- Workflow shape and plugin-less maintenance guidance live in `ai-docs/WORKFLOW.md`; read it only if the `ws` or `wsflow` `workflow-manual` MCP tool is not in your toolbox. It is explanatory and does not override plugin runtime or MCP parser behavior.
+- Before creating or editing tickets, follow the ticket conventions and the shape of existing tickets under `ai-docs/tickets/`.
+- Reference tickets by stem only, never full path; stems survive status moves.
+- To check ticket completion or prior phase results, use `git log --grep=<ticket-stem>` and inspect `## Ticket Updates`.
+- Claude Code compatibility is `CLAUDE.md` containing `@AGENTS.md`.
+- **Language:** A ticket's frontmatter `title:` uses `workflow.lang` when set, otherwise English; the rest of the ticket is English. Other AI-authored docs, plans, commits, and code comments are English. Human-facing UI strings are exempt.
 
-<!-- Inclusion test: if breaking this rule makes a skill produce
-     wrong results, it belongs here. Everything else goes in
-     _index.md (context) or skills (process). -->
+<!-- Inclusion test: keep a rule in this file only if it applies to every
+     path and its body is one sentence after the bold name. A rule whose
+     body takes more, or that applies to some paths only, goes in
+     `ai-docs/manuals/<name>.md` and is declared under `## Workflow` ->
+     `### Implementation Conventions` with the paths it covers. A rule a test can check becomes a test. A trap
+     tied to one site becomes a code comment at that site. A fact about an
+     external system goes in `ai-docs/ref/`. Context goes in this file's
+     `## Project Orientation` section or the `repo` note layer; a procedure
+     goes in `ai-docs/manuals/`. -->
 
-<!-- Template Version: v0038 -->
+<!-- Template Version: v0053 -->
