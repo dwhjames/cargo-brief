@@ -174,9 +174,12 @@ pub(in crate::lsp) fn send_command(
         .truncate(false)
         .open(&lock_path)
         .context("Failed to open lock file")?;
+    // Trap: flock is held for the whole send_command (incl. WaitForReady
+    // indexing), so concurrent callers block here instead of timing out.
     flock_exclusive(&lock_file)?;
 
-    // 2. Open req FIFO for writing (blocks until daemon has read-end — instant)
+    // 2. Open req FIFO for writing (blocks until daemon has read-end; NO
+    //    timeout — blocks indefinitely if daemon died after ensure_daemon)
     let mut req_fd = OpenOptions::new()
         .write(true)
         .open(&req_path)

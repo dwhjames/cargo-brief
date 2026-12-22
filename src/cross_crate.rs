@@ -394,6 +394,9 @@ fn walk_accessible(
     items: &mut Vec<AccessibleEntry>,
     ctx: &WalkParams,
 ) {
+    // Trap: this depth > 8 cutoff is independent of follow_use_chain's
+    // 5-hop limit and lib.rs's MAX_DEPTH=8 constants — changing one does
+    // not change the others.
     if depth > 8 {
         return;
     }

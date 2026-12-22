@@ -106,6 +106,9 @@ fn default_args() -> ApiArgs {
             module_path: None,
             at_package: None,
             at_mod: None,
+            // Trap: manifest_path must point to the workspace root (here
+            // test_fixture/Cargo.toml declares the workspace) — a member
+            // manifest silently skips sub-crates.
             manifest_path: Some("test_fixture/Cargo.toml".to_string()),
         },
         filter: default_filter(),
@@ -119,6 +122,8 @@ fn default_args() -> ApiArgs {
     }
 }
 
+// Trap: render_full/render_module hardcode same_crate=true — cross-crate
+// tests must call render_module_api(..., false) directly.
 fn render_full(model: &CrateModel, args: &ApiArgs) -> String {
     render_module_api(
         model,

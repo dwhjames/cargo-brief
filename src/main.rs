@@ -6,6 +6,8 @@ use cargo_brief::cli::{BriefCommand, BriefDirect, Cargo, CargoCommand};
 fn main() -> Result<()> {
     // Hidden daemon entry point (not a clap subcommand).
     // Check only args[1] to avoid false positives from workspace paths.
+    // Trap: this check MUST precede clap parsing — positional re-exec
+    // contract with spawn_daemon in lsp::client.
     if std::env::args().nth(1).as_deref() == Some("__lsp-daemon") {
         return cargo_brief::lsp::daemon::run_daemon_from_args();
     }

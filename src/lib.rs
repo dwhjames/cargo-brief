@@ -110,6 +110,8 @@ struct PipelineContext {
     /// Pre-computed crate header with version + features (remote api only).
     crate_header: Option<String>,
     /// Holds the remote workspace alive (TempDir drops on scope exit).
+    /// Trap: underscore-prefixed field is a load-bearing TempDir keepalive —
+    /// dropping it deletes the remote temp workspace.
     _workspace: Option<remote::WorkspaceDir>,
 }
 
@@ -123,6 +125,8 @@ fn generate_and_parse_model(
             ctx.package_name
         );
     }
+    // Trap: document_private_items MUST stay true even for remote/same-crate
+    // checks — false silently hides pub(crate) when same_crate=true.
     let json_path = rustdoc_json::generate_rustdoc_json(
         &ctx.package_name,
         &ctx.toolchain,
@@ -141,6 +145,9 @@ fn generate_and_parse_model(
         .with_context(|| format!("Failed to parse rustdoc JSON at '{}'", json_path.display()))?;
     let model = CrateModel::from_crate(krate);
 
+    // Trap: virtual-workspace roots yield observer_package=None in local setup
+    // below -> same_crate=false, hiding pub(crate). This check normalizes
+    // hyphens to underscores; render/search observer setup does not.
     let same_crate = match &ctx.observer_package {
         Some(obs) => obs == &ctx.package_name || obs.replace('-', "_") == model.crate_name(),
         None => false,
@@ -182,6 +189,8 @@ fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
     )
     .context("Failed to resolve target")?;
 
+    // Trap: virtual workspace roots yield current_package=None here ->
+    // same_crate=false downstream, hiding pub(crate); --at-package is the override.
     let observer_package = args
         .target
         .at_package
@@ -287,6 +296,10 @@ fn build_remote_context_api(
     })
 }
 
+// Trap: 5-step resolution order below is load-bearing and must not change:
+// local module -> cross-crate -> leaf -> leaf-not-found -> module-not-found.
+// Module paths always win over leaf items; cross-crate failure (>5 hops in
+// the resolver) falls through silently without a hint.
 fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<String> {
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
     let has_cross_crate = cross_crate::root_has_cross_crate_reexports(&model);
@@ -1341,6 +1354,9 @@ fn run_shared_summary_pipeline(ctx: &PipelineContext) -> Result<String> {
 ///
 /// Recursive BFS: each iteration discovers new crate names from the previous batch,
 /// generates them, and repeats until no new crates are found or MAX_DEPTH is reached.
+/// Trap: missing Cargo.lock leaves available_packages empty, normalize yields
+/// None for every seed, and pre-warm silently skips the batch (per-crate
+/// generation is the fallback). MAX_DEPTH=8 here is independent of cross_crate's 5-hop limit.
 fn pre_warm_cross_crate_json(model: &CrateModel, ctx: &PipelineContext) {
     let mut seen = HashSet::new();
 
@@ -1401,6 +1417,9 @@ fn pre_warm_cross_crate_json(model: &CrateModel, ctx: &PipelineContext) {
 /// BFS-discover accessible dependency crate names via rustdoc JSON.
 /// Standalone version — takes explicit params instead of PipelineContext.
 /// Returns cargo-compatible package names (possibly with @version suffix).
+/// Trap: intentionally duplicates the pre-warm BFS to avoid PipelineContext
+/// coupling — mirror behavioral changes in pre_warm_cross_crate_json manually.
+/// Its MAX_DEPTH=8 is likewise independent of cross_crate's 5-hop limit.
 fn discover_accessible_deps(
     model: &CrateModel,
     toolchain: &str,
@@ -1505,6 +1524,8 @@ fn apply_glob_expansions(
 ) {
     if expand_glob && !result.source_models.is_empty() {
         // Phase 2: inline full definitions from source crates (only glob sources)
+        // Trap: MUST iterate item_names.keys(), NOT source_models.keys(), or
+        // named-only crates pollute seen_names and silently skip named re-exports.
         let mut seen_names = HashSet::new();
         for source in result.item_names.keys() {
             if let Some(models) = result.source_models.get(source) {
@@ -1591,6 +1612,8 @@ fn find_normalized_line(text: &str, pattern: &str) -> Option<(usize, usize, Stri
 /// Rustdoc `use_item.source` gives Rust identifiers (underscores), but
 /// `cargo rustdoc -p` expects package names (hyphens). Try the original name
 /// first, then try with `_` → `-` if it fails.
+/// Trap: passes document_private_items=false — pub(crate) items in same-crate
+/// glob re-exports are silently omitted from the generated JSON.
 fn try_generate_rustdoc_json(
     source: &str,
     toolchain: &str,
@@ -1676,6 +1699,8 @@ fn expand_glob_reexports(
             && !workspace_members.contains(&source.replace('_', "-"));
 
         // Generate JSON for the source crate (pub items only, no private items)
+        // Trap: JSON generation/parse failure silently continues, leaving the
+        // unexpanded `pub use ...::*;` line in the output.
         let Some(json_path) = try_generate_rustdoc_json(
             source,
             toolchain,
@@ -1823,6 +1848,8 @@ fn collect_glob_items_recursive(
         if let ItemEnum::Use(use_item) = &child.inner {
             if use_item.is_glob {
                 // Cross-crate glob — recurse if within depth limit
+                // Trap: depth cutoff (and nested JSON failure below) silently
+                // continues, leaving the nested `pub use ...::*;` unexpanded.
                 if depth >= MAX_DEPTH {
                     continue;
                 }
@@ -1864,6 +1891,8 @@ fn collect_glob_items_recursive(
                     all_models,
                     depth + 1,
                 );
+                // Trap: post-order push (leaf before parent) is load-bearing
+                // for Phase 2 replacement ordering in apply_glob_expansions.
                 all_models.push(nested_model);
             } else {
                 // Non-glob Use: collect the re-exported name

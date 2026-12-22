@@ -32,6 +32,8 @@ pub struct ResolvedTarget {
 }
 
 /// Load cargo metadata for the workspace.
+/// Rule 3: this `--no-deps` call is the single source of truth for workspace
+/// info; full-metadata calls elsewhere are sanctioned exceptions only.
 pub fn load_cargo_metadata(manifest_path: Option<&str>) -> Result<CargoMetadataInfo> {
     let mut cmd = Command::new("cargo");
     cmd.args(["metadata", "--format-version=1", "--no-deps"]);
@@ -330,6 +332,8 @@ fn current_package_or_error(metadata: &CargoMetadataInfo) -> Result<String> {
 /// Find a dependency's source root from cargo metadata (with deps).
 /// Runs `cargo metadata` WITHOUT `--no-deps` to include all resolved dependencies,
 /// then finds the package matching `crate_name` (with hyphen/underscore normalization).
+/// Sanctioned Rule 3 full-metadata exception (deps required). Trap: may
+/// trigger cargo downloads while resolving/materializing dependencies.
 pub fn find_dep_source_root(manifest_path: &str, crate_name: &str) -> Result<PathBuf> {
     let output = Command::new("cargo")
         .args([
@@ -372,6 +376,9 @@ pub fn find_dep_source_root(manifest_path: &str, crate_name: &str) -> Result<Pat
 /// Returns `(all_package_dirs, direct_dep_names_of_root)`.
 /// `all_package_dirs`: package name → manifest dir for every resolved package.
 /// `direct_dep_names`: cargo package names that `root_package` directly depends on.
+/// Sanctioned Rule 3 full-metadata exception (deps required). Trap: root
+/// match is first-match wins (normalized), and deps absent from `packages`
+/// are silently skipped.
 pub fn load_dep_package_dirs(
     manifest_path: Option<&str>,
     root_package: &str,

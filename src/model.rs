@@ -198,6 +198,8 @@ impl CrateModel {
 
             // For Use items, follow the chain to the actual definition
             if let ItemEnum::Use(use_item) = &child.inner {
+                // Trap: intentionally skips glob Use items — handled by the
+                // separate glob-expansion pass in lib.rs.
                 if use_item.is_glob {
                     continue;
                 }
@@ -250,6 +252,9 @@ impl CrateModel {
 }
 
 /// Determine if an item is visible from a given observer module.
+/// Trap: observer must be fully qualified — unqualified names silently hide
+/// Restricted items. Visibility::Default returns false; callers must
+/// explicitly bypass it for impl blocks.
 pub fn is_visible_from(
     model: &CrateModel,
     item: &Item,
@@ -348,6 +353,8 @@ fn walk_public(
                         && let Some(target) = model.krate.index.get(target_id)
                         && matches!(target.inner, ItemEnum::Module(_))
                     {
+                        // Trap: intentionally no empty-string guard on this alias
+                        // fallback — adding one drops children named "".
                         let alias = child.name.as_deref().unwrap_or(&use_item.name);
                         let child_res = format!("{resolution_path}::{alias}");
                         let child_can = format!("{canonical_path}::{alias}");

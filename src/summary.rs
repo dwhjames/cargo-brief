@@ -168,6 +168,8 @@ fn count_module_items(
             && let Some(target) = model.krate.index.get(target_id)
             && matches!(target.inner, ItemEnum::Module(_))
         {
+            // Trap: intentionally no empty-string guard on this alias fallback
+            // — adding one drops children named "".
             let alias = child.name.as_deref().unwrap_or(&use_item.name);
             let child_path = if current_path == root_path {
                 alias.to_string()

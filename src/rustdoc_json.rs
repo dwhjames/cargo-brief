@@ -223,6 +223,8 @@ fn manifest_cache_key(manifest_path: Option<&str>) -> String {
 ///
 /// Runs without `--no-deps` so that external crates (e.g. crates.io deps in an
 /// isolated temp workspace) are also visible in the packages list.
+/// Sanctioned exception to AGENTS.md Architecture Rule 3: full metadata
+/// (no `--no-deps`) is required to inspect external `[lib]` target names.
 fn load_lib_target_names(manifest_path: Option<&str>) -> Option<LibTargetNameMap> {
     #[cfg(test)]
     LIB_TARGET_METADATA_LOADS.fetch_add(1, Ordering::Relaxed);
@@ -353,6 +355,8 @@ pub fn generate_rustdoc_json(
     verbose: bool,
     use_cache: bool,
 ) -> Result<PathBuf> {
+    // Trap: cache hit checks existence only (via find_lib_json_path / lib-name
+    // validation), not crate version — stale or planted JSON is returned silently.
     if use_cache {
         let doc_dir = target_dir.join("doc");
         if let Some(json_path) = find_lib_json_path(crate_name, manifest_path, &doc_dir) {
@@ -380,6 +384,9 @@ pub fn generate_rustdoc_json(
         cmd.arg("--document-private-items");
     }
 
+    // Trap: verbose path inherits stderr without capturing it, so the
+    // ambiguous-spec auto-retry in the non-verbose path never runs when verbose;
+    // `cargo rustdoc` here has no timeout.
     if verbose {
         // Stream cargo's stderr (Compiling/Checking progress) to terminal
         cmd.stderr(Stdio::inherit());
@@ -636,6 +643,9 @@ pub fn batch_generate_rustdoc_json(
         cmd.args(["--manifest-path", manifest]);
     }
 
+    // Trap: `env()` overwrites any caller RUSTDOCFLAGS and MUST keep
+    // --document-private-items (omitting it silently empties private glob
+    // re-exports); not interchangeable with generate_rustdoc_json's trailing-arg path.
     cmd.env(
         "RUSTDOCFLAGS",
         "--output-format json -Z unstable-options --document-private-items",

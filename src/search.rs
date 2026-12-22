@@ -267,6 +267,8 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn token_matches(token: &TokenKind, path: &str) -> bool {
     match token {
         TokenKind::Substring(s) => path.contains(s.as_str()),
+        // Trap: '*' in glob_match spans '::' across full paths, so unprefixed
+        // short globs like 'Camera*' do not match unless path-prefixed.
         TokenKind::Glob(g) => glob_match(g, path),
         TokenKind::Exact(name) => path.rsplit("::").next() == Some(name.as_str()),
     }
@@ -441,6 +443,8 @@ fn matches_type_filter(
         return false;
     };
     if let Some((parsed, cs)) = params_filter {
+        // Trap: a single parameter must satisfy the entire pattern (including
+        // exclusions) — per-parameter match, not a function-wide scan.
         let any_param = f.sig.inputs.iter().any(|(_, ty)| {
             let s = render::format_type_pub(ty);
             let s = if *cs { s } else { s.to_lowercase() };
@@ -480,6 +484,8 @@ fn render_search_inner(
     header_total: Option<usize>,
 ) -> SearchOutput {
     let crate_name = model.crate_name();
+    // Trap: does NOT normalize hyphens to underscores (same caveat as
+    // render.rs) — mismatched names silently hide Restricted items.
     let observer = observer_module_path
         .map(|p| {
             if p.contains("::") || p == crate_name {
@@ -590,6 +596,7 @@ fn render_search_inner(
                 .flat_map(|g| g.iter())
                 .any(|tok| match tok {
                     TokenKind::Substring(s) | TokenKind::Exact(s) => *s == name_cmp,
+                    // Trap: glob patterns intentionally never retain suppressed members.
                     TokenKind::Glob(_) => false,
                 })
         });
@@ -1006,6 +1013,7 @@ fn walk_struct_fields<'a>(
 }
 
 /// Walk public struct fields (cross-crate only — no visibility check beyond `pub`).
+/// Trap: public-only cross-crate regardless of --at-mod observer.
 fn walk_struct_fields_pub<'a>(
     model: &'a CrateModel,
     s: &Struct,
@@ -1215,6 +1223,8 @@ pub(crate) fn render_leaf(
 }
 
 /// Render a member item with collapsed `-::member` continuation format.
+/// Trap: string-typed coupling to render::format_*_pub — format changes
+/// silently alter collapsed output without compile errors.
 fn render_collapsed_member(
     output: &mut String,
     model: &CrateModel,
@@ -1618,6 +1628,8 @@ pub fn search_cross_crate_index(
     .output
 }
 
+// Trap: filter-option changes here must be mirrored in local
+// render_search_filtered to avoid silent divergence between the two paths.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn search_cross_crate_index_counted(
     index: &CrossCrateIndex,
