@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **rustdoc-types 0.57.3 → 0.61.** The parser now matches current nightly
+  rustdoc JSON (`format_version: 61`), so stability data (`stability`,
+  `const_stability`, `default_unstable`) is captured in the model instead of
+  being silently dropped. Old-format JSON still parses (missing optional
+  fields are tolerated); pre-bump bincode caches regenerate on first use.
+
+### Added
+
+- **Format-version skew warning.** When a rustdoc JSON file's
+  `format_version` differs from the parser's, a warning is printed to stderr
+  instead of failing silently.
+
 ## [0.12.1] - 2026-05-06
 
 ### Added

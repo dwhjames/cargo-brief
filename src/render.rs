@@ -1672,6 +1672,7 @@ fn render_trait(
                     generics: _,
                     bounds,
                     type_,
+                    ..
                 } => {
                     let tname = trait_item.name.as_deref().unwrap_or("?");
                     let bounds_str = if bounds.is_empty() {
@@ -1689,7 +1690,7 @@ fn render_trait(
                         output.push_str(&format!("{inner_indent}type {tname}{bounds_str};\n"));
                     }
                 }
-                ItemEnum::AssocConst { type_, value } => {
+                ItemEnum::AssocConst { type_, value, .. } => {
                     let cname = trait_item.name.as_deref().unwrap_or("?");
                     let val = value
                         .as_deref()
@@ -1865,6 +1866,7 @@ fn render_impl_item(item: &Item, indent: &str, args: &FilterArgs) -> Option<Stri
             generics: _,
             bounds: _,
             type_,
+            ..
         } => {
             let name = item.name.as_deref().unwrap_or("?");
             render_attrs(
@@ -1879,7 +1881,7 @@ fn render_impl_item(item: &Item, indent: &str, args: &FilterArgs) -> Option<Stri
             }
             Some(out)
         }
-        ItemEnum::AssocConst { type_, value } => {
+        ItemEnum::AssocConst { type_, value, .. } => {
             let name = item.name.as_deref().unwrap_or("?");
             render_attrs(
                 item,

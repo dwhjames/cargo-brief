@@ -513,6 +513,15 @@ pub fn parse_rustdoc_json(path: &Path) -> Result<rustdoc_types::Crate> {
         .with_context(|| format!("Failed to read {}", path.display()))?;
     let krate: rustdoc_types::Crate =
         serde_json::from_str(&content).context("Failed to parse rustdoc JSON")?;
+    if krate.format_version != rustdoc_types::FORMAT_VERSION {
+        eprintln!(
+            "warning: rustdoc JSON format version {} does not match parser format \
+             version {}; unknown fields may have been dropped — regenerate the JSON \
+             with a matching nightly toolchain",
+            krate.format_version,
+            rustdoc_types::FORMAT_VERSION
+        );
+    }
     Ok(krate)
 }
 
