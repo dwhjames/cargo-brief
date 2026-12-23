@@ -15,7 +15,8 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - **Format-version skew warning.** When a rustdoc JSON file's
-  `format_version` differs from the parser's, a warning is printed to stderr
+  `format_version` differs from the parser's, a warning identifying the JSON
+  path is printed to stderr on both fresh parses and cached `.bin` loads
   instead of failing silently.
 
 ## [0.12.1] - 2026-05-06

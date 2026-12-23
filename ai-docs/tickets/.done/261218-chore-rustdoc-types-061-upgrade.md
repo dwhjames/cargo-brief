@@ -1,6 +1,5 @@
 ---
 title: "Upgrade rustdoc-types 0.57.3 -> 0.61 (rustdoc format version 61 alignment)"
-status: done
 completed: 2026-12-19
 ---
 
@@ -69,7 +68,13 @@ MSRV: Rust 1.85.0 (unchanged from 0.57.4).
 - No silent field drops: fmt-61 JSON fields deserialize into the model
   (spot-check a std item's `stability` value after parsing).
 
-### Result (HEAD) - 26-12-19
+## Phases
+
+### Phase 1: Upgrade rustdoc-types to 0.61
+
+Implemented per the verified recipe and compatibility findings above.
+
+### Result (f27fd27) - 2026-12-19
 
 Implemented per the verified recipe with no deviations:
 
@@ -95,3 +100,7 @@ Key findings confirmed: old-format JSON parses cleanly under 0.61
 (missing `Option` fields tolerated, no cache invalidation needed);
 pre-bump bincode sidecars fail deserialization and fall through to JSON
 reparse as expected.
+
+Normalized to v0053 ticket conventions during PR #6 integration (removed
+duplicate `status:` frontmatter, added `## Phases` / `### Phase 1`, and
+replaced literal `HEAD` with PR #6 commit `f27fd27`).

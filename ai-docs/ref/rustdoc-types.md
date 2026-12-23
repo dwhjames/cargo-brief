@@ -1,7 +1,7 @@
 # rustdoc-types Format Quirks
 
 Non-derivable external facts about the nightly rustdoc JSON format
-(`rustdoc-types` 0.57) that cargo-brief's rendering depends on.
+(`rustdoc-types` 0.61, format version 61) that cargo-brief's rendering depends on.
 
 ## Restricted visibility
 
