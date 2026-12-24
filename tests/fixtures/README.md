@@ -26,10 +26,17 @@ real `std`/`core`/`alloc` JSONs, not these fixtures) additionally
 require the component: `rustup component add rust-docs-json
 --toolchain nightly`.
 
-After copying a generated fixture here, strip its
-`external_crates[].path` values to `""` — code reads only
-`external_crates[].name`, and committed fixtures must not contain
-machine-specific absolute paths. Dependency
+After copying a generated fixture here, strip machine-specific
+absolute paths from it — code reads only `external_crates[].name`, and
+committed fixtures must not contain the generating machine's build
+directory:
+
+```sh
+python3 tests/fixtures/strip_paths.py tests/fixtures/<crate>.json
+```
+
+The script parses the JSON (no path-prefix matching), so it works
+identically on macOS, Linux, and Windows. Dependency
 edges only matter for resolving the re-export *source* strings; the
 follow helper reads `Use.source` only, so fixtures do not need to be
 built together.

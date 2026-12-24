@@ -22,7 +22,7 @@ or truncated log needs its failures/warnings inspected instead.
 
 ## Fixture workspace contracts
 
-Fixtures live in `test_fixture/` and `test_workspace/` and are themselves
+Fixture *workspaces* live in `test_fixture/` and `test_workspace/` and are themselves
 Cargo workspaces:
 
 - `manifest_path` must point to the workspace **root** `Cargo.toml`
