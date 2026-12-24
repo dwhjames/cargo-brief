@@ -421,80 +421,6 @@ fn reject_source_sysroot(
     Ok(())
 }
 
-/// Load (or reuse from `cache`) the model for a sysroot chain crate.
-///
-/// `json_dir` is the sysroot `share/doc/rust/json/` directory — existence
-/// of `<json_dir>/<name>.json` is what makes a source followable (ticket
-/// R2). Parse failures return `None` so the caller degrades to the `pub use`
-/// fallback instead of erroring.
-fn sysroot_chain_model<'c>(
-    cache: &'c mut HashMap<String, (CrateModel, ReachableInfo)>,
-    json_dir: &Path,
-    crate_name: &str,
-    verbose: bool,
-) -> Option<&'c CrateModel> {
-    if !cache.contains_key(crate_name) {
-        let path = sysroot::find_json(json_dir, crate_name, None).ok()?;
-        if verbose {
-            eprintln!(
-                "[cargo-brief] Following sysroot re-export into '{}' ({})...",
-                crate_name,
-                path.display()
-            );
-        }
-        let mut krate = rustdoc_json::parse_rustdoc_json(&path).ok()?;
-        sysroot::normalize_use_sources(&mut krate);
-        let model = CrateModel::from_crate(krate);
-        let reachable = compute_reachable_set(&model);
-        cache.insert(crate_name.to_string(), (model, reachable));
-    }
-    cache.get(crate_name).map(|(model, _)| model)
-}
-
-/// Follow a foreign `Use` chain through sysroot crates to its definition.
-///
-/// Walks `Use.source` hop by hop (max 8 hops, visited-crate set for cycle
-/// protection). `find_item_in_module` already follows intra-crate `Use`
-/// chains via item ids and returns a foreign `Use` as-is, so each
-/// iteration either yields the definition or the next hop's source.
-///
-/// Returns `(defining_crate_name, full_path_within_defining_crate)` on
-/// success; `None` on any failure (no JSON file for the source in
-/// `json_dir`, parse error, cycle, hop cap, glob) so the caller renders
-/// the `pub use` fallback. The primary crate is seeded into the visited
-/// set, so chains never re-enter it.
-pub fn follow_sysroot_use_chain(
-    primary_crate_name: &str,
-    cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
-    json_dir: &Path,
-    use_item: &Use,
-    verbose: bool,
-) -> Option<(String, String)> {
-    let mut current_source = use_item.source.clone();
-    let mut visited: HashSet<String> = HashSet::from([primary_crate_name.to_string()]);
-    for _ in 0..8 {
-        let (crate_name, rest) = current_source.split_once("::")?;
-        if rest.is_empty() || !visited.insert(crate_name.to_string()) {
-            return None;
-        }
-        let model = sysroot_chain_model(cache, json_dir, crate_name, verbose)?;
-        let (parent, leaf) = match rest.rsplit_once("::") {
-            Some((p, l)) => (p, l),
-            None => ("", rest),
-        };
-        let (_id, item) = model.find_item_in_module(parent, leaf)?;
-        if let ItemEnum::Use(next) = &item.inner {
-            if next.is_glob {
-                return None;
-            }
-            current_source = next.source.clone();
-            continue;
-        }
-        return Some((crate_name.to_string(), rest.to_string()));
-    }
-    None
-}
-
 /// Resolve a module path through a leading root foreign `Use` in a
 /// sysroot crate, e.g. `std::vec::Vec` or `std::vec`.
 ///
@@ -560,7 +486,7 @@ fn resolve_sysroot_module_target(
             Miss,
         }
         let landed = {
-            let def_model = sysroot_chain_model(cache, json_dir, &def_crate, verbose)?;
+            let def_model = sysroot::sysroot_chain_model(cache, json_dir, &def_crate, verbose)?;
             if def_model.find_module(&full_path).is_some() {
                 Landed::Module
             } else {
@@ -586,7 +512,7 @@ fn resolve_sysroot_module_target(
                 // Seed the walk's visited set with the crate we
                 // landed in, not the primary crate.
                 if let Some((c, p)) =
-                    follow_sysroot_use_chain(&def_crate, cache, json_dir, &u, verbose)
+                    sysroot::follow_sysroot_use_chain(&def_crate, cache, json_dir, &u, verbose)
                 {
                     return Some((c, p, false));
                 }
@@ -754,12 +680,19 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     // recovers the JSON dir for chain following
                     // (ticket 261219 Decision 3). If that shape changes,
                     // chain following breaks silently — update this site.
+                    // The queried `Use` itself must be reachable from the
+                    // observer position before following it (sysroot targets
+                    // force the external view, so `reachable` is `Some`);
+                    // otherwise fall through to the `pub use` fallback.
                     let followed = if ctx.sysroot_json.is_some()
                         && let ItemEnum::Use(u) = &item.inner
                         && !u.is_glob
+                        && reachable
+                            .as_ref()
+                            .is_none_or(|info| info.reachable.contains(item_id))
                         && let Some(json_dir) = ctx.sysroot_json.as_ref().and_then(|p| p.parent())
                     {
-                        follow_sysroot_use_chain(
+                        sysroot::follow_sysroot_use_chain(
                             model.crate_name(),
                             &mut sysroot_chain_cache,
                             json_dir,

@@ -193,6 +193,7 @@ fn test_normalize_sysroot_alias() {
 // === Gated e2e: real sysroot JSON ===
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_sysroot_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -241,6 +242,7 @@ fn test_api_std_sysroot_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_at_package_forces_external_view_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -278,6 +280,7 @@ fn test_api_std_at_package_forces_external_view_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_detect_hyphenated_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -296,6 +299,7 @@ fn test_api_std_detect_hyphenated_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_cross_crate_leaf_following_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -347,6 +351,7 @@ fn test_api_std_cross_crate_leaf_following_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_all_reserved_crates_render_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -380,6 +385,7 @@ fn test_api_all_reserved_crates_render_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_search_and_summary_std_sysroot_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -406,9 +412,12 @@ fn test_search_and_summary_std_sysroot_e2e() {
     };
     let out = cargo_brief::run_search_pipeline(&args, &RemoteOpts::default())
         .expect("search std should succeed");
+    // Assert a real result line, not the pattern echoed in the header
+    // (`// crate std — search: "HashMap" ...`), which would pass even
+    // with zero results.
     assert!(
-        out.contains("HashMap"),
-        "expected HashMap hits in std search:\n{out}"
+        out.contains("struct collections::hash::map::HashMap"),
+        "expected the HashMap struct in std search results:\n{out}"
     );
     assert!(
         !out.contains("pub(crate)"),
@@ -657,6 +666,7 @@ fn test_features_rejects_sysroot_names() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_reexported_module_leaves_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -689,6 +699,7 @@ fn test_api_std_reexported_module_leaves_e2e() {
 }
 
 #[test]
+#[ignore = "requires rust-docs-json component on nightly"]
 fn test_api_std_reexported_module_targets_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");

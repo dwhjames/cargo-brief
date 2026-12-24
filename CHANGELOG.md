@@ -35,6 +35,13 @@ All notable changes to this project will be documented in this file.
   their `pub use` lines, and any chain that cannot be followed (non-sysroot
   source, cycle, hop cap) falls back to the `pub use` line. No new flags,
   no network access, no `cargo rustdoc` invocation.
+- **Foreign leaf re-exports render a `pub use` line.** A leaf target that
+  is a `Use` whose target lives in another crate now renders the
+  `pub use <source>;` line (or `pub use <source>::*;` for globs) instead
+  of rendering nothing.
+- **`-C crate::mod` search aligns with local search.** Remote search
+  (`-C`) splits the spec on `::` before resolving, so the module part is
+  ignored the same way local search ignores it.
 
 ## [0.12.1] - 2026-05-06
 

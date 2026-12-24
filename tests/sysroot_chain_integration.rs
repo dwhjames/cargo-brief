@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use cargo_brief::follow_sysroot_use_chain;
 use cargo_brief::model::{CrateModel, ReachableInfo};
 use cargo_brief::rustdoc_json;
+use cargo_brief::sysroot::follow_sysroot_use_chain;
 use rustdoc_types::{ItemEnum, Use};
 
 fn fixture_dir() -> PathBuf {
@@ -168,6 +168,38 @@ fn follow_sysroot_use_chain_rejects_intermediate_cycle() {
         )
         .is_none()
     );
+    // Only cycle_b was cached: the primary (cycle_a) is seeded in the
+    // visited set and never inserted, so the first return to it is
+    // rejected by `visited`, not by the hop cap. (Mutation check:
+    // dropping the visited check caches cycle_a too and fails here.)
+    assert_eq!(cache.len(), 1);
+}
+
+#[test]
+fn follow_sysroot_use_chain_rejects_mid_chain_glob() {
+    // glob_chain_a -> glob_chain_b (Write is a glob Use there), so the
+    // first hop lands on a glob and the walk must bail at the
+    // mid-chain guard rather than following its source.
+    let primary = fixture_model("glob_chain_a");
+    let mut cache = empty_cache();
+    let (_id, item) = primary.find_item_in_module("io", "Write").unwrap();
+    let use_item = match &item.inner {
+        ItemEnum::Use(u) => u.clone(),
+        other => panic!("expected Use, got {other:?}"),
+    };
+    assert!(
+        follow_sysroot_use_chain(
+            primary.crate_name(),
+            &mut cache,
+            &fixture_dir(),
+            &use_item,
+            false
+        )
+        .is_none()
+    );
+    // glob_chain_b was loaded before the glob guard fired.
+    assert_eq!(cache.len(), 1);
+    assert!(cache.contains_key("glob_chain_b"));
 }
 
 #[test]
