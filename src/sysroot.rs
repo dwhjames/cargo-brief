@@ -60,17 +60,24 @@ pub fn json_dir_for_toolchain(toolchain: &str) -> Result<PathBuf> {
 ///
 /// `dir` is injectable for tests; production callers obtain it from
 /// [`json_dir_for_toolchain`].
-pub fn find_json(dir: &Path, name: &str) -> Result<PathBuf> {
+pub fn find_json(dir: &Path, name: &str, toolchain: Option<&str>) -> Result<PathBuf> {
     let path = dir.join(format!("{name}.json"));
     if path.is_file() {
         return Ok(path);
     }
-    bail!(
-        "No rustdoc JSON for '{name}' in {}.\n\
-         Install the component with: rustup component add rust-docs-json \
-         --toolchain <toolchain>",
-        dir.display()
-    );
+    match toolchain {
+        Some(tc) => bail!(
+            "No rustdoc JSON for '{name}' in {}.\n\
+             Install the component with: rustup component add rust-docs-json \
+             --toolchain {tc}",
+            dir.display()
+        ),
+        None => bail!(
+            "No rustdoc JSON for '{name}' in {}.\n\
+             Install the component with: rustup component add rust-docs-json",
+            dir.display()
+        ),
+    }
 }
 
 /// Source-level crate aliases rewritten to canonical names in sysroot JSON.

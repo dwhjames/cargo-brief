@@ -29,6 +29,8 @@ pub fn run_features_pipeline(
 
     if remote.crates {
         let spec = &args.crate_name;
+        let (name, _) = remote::parse_crate_spec(spec);
+        reject_remote_sysroot(&name)?;
         match remote::load_remote_feature_graph(spec)? {
             Some(graph) => return Ok(features::render_features(&graph)),
             None => {
@@ -53,6 +55,17 @@ pub fn run_features_pipeline(
     } else {
         args.crate_name.clone()
     };
+
+    // `features` reads workspace Cargo.toml feature data; sysroot crates
+    // have none. Reject reserved names explicitly instead of falling
+    // through to the generic "No feature data found" error.
+    if is_reserved_name(&target) {
+        bail!(
+            "'{target}' is a sysroot crate; 'features' reads Cargo.toml feature \
+             data, which sysroot crates do not have.\n\
+             Use the JSON-driven subcommand instead: cargo brief api {target}"
+        );
+    }
 
     let graph = metadata
         .feature_graphs
@@ -120,6 +133,15 @@ struct PipelineContext {
     _workspace: Option<remote::WorkspaceDir>,
 }
 
+/// Reserved-name check that accepts Cargo-style hyphenated spellings
+/// (`std-detect`, `proc-macro`) by normalizing hyphens to underscores.
+/// `sysroot::is_reserved` itself stays exact-match. Callers keep any
+/// workspace-member comparison on the original name, so a real workspace
+/// package named `std-detect` still wins.
+fn is_reserved_name(name: &str) -> bool {
+    sysroot::is_reserved(&name.replace('-', "_"))
+}
+
 /// Attach sysroot JSON for a reserved target name that is not a workspace
 /// member. Workspace members keep priority (ticket R5): a local package
 /// named `std` never reaches the sysroot branch.
@@ -131,11 +153,15 @@ fn attach_sysroot_if_reserved(
     is_workspace_member: bool,
     toolchain: &str,
 ) -> Result<Option<PathBuf>> {
-    if !sysroot::is_reserved(package_name) || is_workspace_member {
+    if !is_reserved_name(package_name) || is_workspace_member {
         return Ok(None);
     }
     let dir = sysroot::json_dir_for_toolchain(toolchain)?;
-    Ok(Some(sysroot::find_json(&dir, package_name)?))
+    Ok(Some(sysroot::find_json(
+        &dir,
+        &package_name.replace('-', "_"),
+        Some(toolchain),
+    )?))
 }
 
 /// Generate rustdoc JSON, parse it (bincode-cached), build CrateModel, compute visibility.
@@ -189,12 +215,19 @@ fn generate_and_parse_model(
     };
     let model = CrateModel::from_crate(krate);
 
+    // Sysroot crates are external by definition: an observer is never
+    // inside `std`, so force the external (pub-only) view regardless of
+    // `--at-package` (e.g. `--at-package std` must not flip to same-crate).
     // Trap: virtual-workspace roots yield observer_package=None in local setup
     // below -> same_crate=false, hiding pub(crate). This check normalizes
     // hyphens to underscores; render/search observer setup does not.
-    let same_crate = match &ctx.observer_package {
-        Some(obs) => obs == &ctx.package_name || obs.replace('-', "_") == model.crate_name(),
-        None => false,
+    let same_crate = if ctx.sysroot_json.is_some() {
+        false
+    } else {
+        match &ctx.observer_package {
+            Some(obs) => obs == &ctx.package_name || obs.replace('-', "_") == model.crate_name(),
+            None => false,
+        }
     };
     let reachable = if !same_crate {
         Some(compute_reachable_set(&model))
@@ -360,7 +393,7 @@ fn build_remote_context_api(
 /// Reject `-C <reserved-name>`: sysroot crates are local-only concepts served
 /// by the `rust-docs-json` component; `--crates` fetches from crates.io.
 fn reject_remote_sysroot(name: &str) -> Result<()> {
-    if sysroot::is_reserved(name) {
+    if is_reserved_name(name) {
         bail!(
             "'{name}' is a sysroot crate provided by the local rust-docs-json \
              component and cannot be fetched via -C (crates.io).\n\
@@ -378,7 +411,7 @@ fn reject_source_sysroot(
     target: &str,
     metadata: &resolve::CargoMetadataInfo,
 ) -> Result<()> {
-    if sysroot::is_reserved(target) && !metadata.workspace_packages.iter().any(|p| p == target) {
+    if is_reserved_name(target) && !metadata.workspace_packages.iter().any(|p| p == target) {
         bail!(
             "'{target}' is a sysroot crate; '{subcommand}' reads crate source \
              files, which the rust-docs-json component does not ship.\n\
@@ -401,7 +434,7 @@ fn sysroot_chain_model<'c>(
     verbose: bool,
 ) -> Option<&'c CrateModel> {
     if !cache.contains_key(crate_name) {
-        let path = sysroot::find_json(json_dir, crate_name).ok()?;
+        let path = sysroot::find_json(json_dir, crate_name, None).ok()?;
         if verbose {
             eprintln!(
                 "[cargo-brief] Following sysroot re-export into '{}' ({})...",
@@ -549,6 +582,11 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     // Any failure falls through to the plain `pub use`
                     // rendering below. Module targets never reach here, so
                     // they keep their `pub use` lines (leaf-only).
+                    // Invariant: attach_sysroot_if_reserved always produces
+                    // `<json_dir>/<name>.json` (via find_json), so parent()
+                    // recovers the JSON dir for chain following
+                    // (ticket 261219 Decision 3). If that shape changes,
+                    // chain following breaks silently — update this site.
                     let followed = if ctx.sysroot_json.is_some()
                         && let ItemEnum::Use(u) = &item.inner
                         && !u.is_glob
@@ -566,13 +604,15 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                                 Some((p, l)) => (p, l),
                                 None => ("", def_path.as_str()),
                             };
-                            let (def_model, def_reachable): (&CrateModel, Option<&ReachableInfo>) =
-                                if def_crate == model.crate_name() {
-                                    (&model, reachable.as_ref())
-                                } else {
-                                    let (m, r) = sysroot_chain_cache.get(&def_crate)?;
-                                    (m, Some(r))
-                                };
+                            // A successful follow never returns the primary
+                            // crate (visited is seeded with it), and
+                            // sysroot_chain_model always inserts into the
+                            // cache before a hop succeeds — so the defining
+                            // model is always in the cache.
+                            let (def_model, def_reachable) = {
+                                let (m, r) = sysroot_chain_cache.get(&def_crate)?;
+                                (m, Some(r))
+                            };
                             let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
                             // `render_leaf_item` returns an ERROR string (not
                             // `None`) when the definition is not reachable in
@@ -1633,6 +1673,12 @@ fn run_shared_summary_pipeline(ctx: &PipelineContext) -> Result<String> {
 /// None for every seed, and pre-warm silently skips the batch (per-crate
 /// generation is the fallback). MAX_DEPTH=8 here is independent of cross_crate's 5-hop limit.
 fn pre_warm_cross_crate_json(model: &CrateModel, ctx: &PipelineContext) {
+    // Sysroot targets never pre-warm: their JSON ships with the
+    // component. Call sites already guard on this; kept here so a
+    // future caller cannot forget (Q24 residue).
+    if ctx.sysroot_json.is_some() {
+        return;
+    }
     let mut seen = HashSet::new();
 
     // Seed: collect external crate names from the primary model.

@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 
 use cargo_brief::cli::{
-    ApiArgs, CodeArgs, ExamplesArgs, FilterArgs, GlobalArgs, RemoteOpts, SearchArgs, SummaryArgs,
-    TargetArgs, TsArgs,
+    ApiArgs, CodeArgs, ExamplesArgs, FeaturesArgs, FilterArgs, GlobalArgs, RemoteOpts, SearchArgs,
+    SummaryArgs, TargetArgs, TsArgs,
 };
 use cargo_brief::sysroot;
 
@@ -61,7 +61,7 @@ fn api_args(crate_name: &str, module_path: Option<&str>) -> ApiArgs {
 fn sysroot_component_available(toolchain: &str) -> bool {
     sysroot::json_dir_for_toolchain(toolchain)
         .ok()
-        .and_then(|dir| sysroot::find_json(&dir, "std").ok())
+        .and_then(|dir| sysroot::find_json(&dir, "std", Some(toolchain)).ok())
         .is_some()
 }
 
@@ -87,7 +87,7 @@ fn test_find_json_locates_fixture() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(fixture_json(), dir.path().join("mini.json")).unwrap();
 
-    let path = sysroot::find_json(dir.path(), "mini").unwrap();
+    let path = sysroot::find_json(dir.path(), "mini", None).unwrap();
     assert_eq!(path, dir.path().join("mini.json"));
     assert!(path.is_file());
 }
@@ -96,11 +96,11 @@ fn test_find_json_locates_fixture() {
 fn test_find_json_missing_file_has_component_hint() {
     let dir = tempfile::tempdir().unwrap();
 
-    let err = sysroot::find_json(dir.path(), "std").unwrap_err();
+    let err = sysroot::find_json(dir.path(), "std", Some("nightly")).unwrap_err();
     let msg = format!("{err:#}");
     assert!(
-        msg.contains("rustup component add rust-docs-json"),
-        "missing file should carry the install hint:\n{msg}"
+        msg.contains("rustup component add rust-docs-json --toolchain nightly"),
+        "missing file should carry the install hint with the toolchain:\n{msg}"
     );
     assert!(
         msg.contains("std"),
@@ -241,6 +241,61 @@ fn test_api_std_sysroot_e2e() {
 }
 
 #[test]
+fn test_api_std_at_package_forces_external_view_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // `--at-package std` must not flip a sysroot target to same-crate view:
+    // sysroot crates are external by definition (Q6/Q7). The render must
+    // be identical to the `--at-package`-less render.
+    for module_path in [Some("io"), Some("io::Error")] {
+        let default =
+            cargo_brief::run_api_pipeline(&api_args("std", module_path), &RemoteOpts::default())
+                .expect("api std without --at-package should succeed");
+        let mut at_package_args = api_args("std", module_path);
+        at_package_args.target.at_package = Some("std".to_string());
+        let at_package = cargo_brief::run_api_pipeline(&at_package_args, &RemoteOpts::default())
+            .expect("api std --at-package std should succeed");
+        assert_eq!(
+            default, at_package,
+            "--at-package std must render identically to the default for {module_path:?}"
+        );
+    }
+
+    // Leaf following still resolves to the defining crate under the
+    // forced external view.
+    let mut at_package_args = api_args("std", Some("io::Error"));
+    at_package_args.target.at_package = Some("std".to_string());
+    let out = cargo_brief::run_api_pipeline(&at_package_args, &RemoteOpts::default())
+        .expect("api std::io::Error --at-package std should succeed");
+    assert!(
+        out.contains("// crate core"),
+        "expected io::Error defined in core:\n{}",
+        &out[..out.len().min(2000)]
+    );
+}
+
+#[test]
+fn test_api_std_detect_hyphenated_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // Cargo-style hyphenated spelling resolves to the sysroot crate
+    // (file is std_detect.json), not a cargo-rustdoc error (Q22).
+    let out = cargo_brief::run_api_pipeline(&api_args("std-detect", None), &RemoteOpts::default())
+        .expect("api std-detect should succeed");
+    assert!(
+        out.contains("// crate std_detect"),
+        "expected std_detect crate header:\n{}",
+        &out[..out.len().min(2000)]
+    );
+}
+
+#[test]
 fn test_api_std_cross_crate_leaf_following_e2e() {
     if !sysroot_component_available("nightly") {
         eprintln!("skipping: rust-docs-json component not installed");
@@ -297,7 +352,18 @@ fn test_api_all_reserved_crates_render_e2e() {
         eprintln!("skipping: rust-docs-json component not installed");
         return;
     }
-    for name in sysroot::RESERVED {
+    // One stable item per crate (verified against live output), so a
+    // regression that renders only a header for a crate fails.
+    let expected: &[(&str, &str)] = &[
+        ("std", "pub struct PathBuf"),
+        ("core", "pub enum Option<T>"),
+        ("alloc", "pub struct String"),
+        ("test", "pub use crate::cli::TestOpts"),
+        ("proc_macro", "pub use panic_message::PanicMessage;"),
+        ("std_detect", "pub fn features()"),
+    ];
+    for (name, item) in expected {
+        assert!(sysroot::RESERVED.contains(name), "{name} must be reserved");
         let out = cargo_brief::run_api_pipeline(&api_args(name, None), &RemoteOpts::default())
             .unwrap_or_else(|e| panic!("api {name} should succeed: {e:#}"));
         assert!(
@@ -305,7 +371,11 @@ fn test_api_all_reserved_crates_render_e2e() {
             "expected {name} crate header:\n{}",
             &out[..out.len().min(2000)]
         );
-        assert!(out.len() > 100, "expected non-empty output for {name}");
+        assert!(
+            out.contains(item),
+            "expected {name} render to contain `{item}`:\n{}",
+            &out[..out.len().min(2000)]
+        );
     }
 }
 
@@ -340,6 +410,10 @@ fn test_search_and_summary_std_sysroot_e2e() {
         out.contains("HashMap"),
         "expected HashMap hits in std search:\n{out}"
     );
+    assert!(
+        !out.contains("pub(crate)"),
+        "sysroot search must use external visibility:\n{out}"
+    );
 
     let args = SummaryArgs {
         target: TargetArgs {
@@ -359,6 +433,10 @@ fn test_search_and_summary_std_sysroot_e2e() {
     assert!(
         out.contains("// crate alloc"),
         "expected alloc header:\n{out}"
+    );
+    assert!(
+        out.contains("mod vec;"),
+        "expected alloc summary to list the vec module:\n{out}"
     );
 }
 
@@ -531,5 +609,49 @@ fn test_source_subcommands_reject_sysroot_names() {
     assert!(
         msg.contains("cargo brief api std"),
         "code rejection:\n{msg}"
+    );
+}
+
+#[test]
+fn test_features_rejects_sysroot_names() {
+    let args = FeaturesArgs {
+        crate_name: "std".to_string(),
+        global: GlobalArgs {
+            toolchain: "nightly".to_string(),
+            verbose: false,
+        },
+        manifest_path: Some("test_fixture/Cargo.toml".to_string()),
+    };
+
+    // Local path: sysroot-specific rejection before any metadata lookup.
+    let err = cargo_brief::run_features_pipeline(&args, &RemoteOpts::default()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("'std'"),
+        "local rejection should name the crate:\n{msg}"
+    );
+    assert!(
+        msg.contains("cargo brief api std"),
+        "local rejection should point at api:\n{msg}"
+    );
+    assert!(
+        !msg.contains("No feature data found"),
+        "local rejection should not use the generic error:\n{msg}"
+    );
+
+    // Remote path: rejected before any crates.io access.
+    let remote = RemoteOpts {
+        crates: true,
+        ..RemoteOpts::default()
+    };
+    let err = cargo_brief::run_features_pipeline(&args, &remote).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("'std'"),
+        "remote rejection should name the crate:\n{msg}"
+    );
+    assert!(
+        msg.contains("cannot be fetched via -C"),
+        "remote rejection should use the -C message:\n{msg}"
     );
 }

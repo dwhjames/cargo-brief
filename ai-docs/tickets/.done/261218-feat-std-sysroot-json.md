@@ -66,8 +66,9 @@ installed):
    references std items stays unresolved in v1; sysroot ingestion is for
    direct targets only. Follow-up candidate.
 4. **Subcommand surface: api / search / summary** (the JSON-driven
-   subcommands). Source-driven subcommands (code, ts, examples) and lsp fail
-   cleanly with an explanatory message.
+   subcommands). Source-driven subcommands (code, ts, examples) fail
+   cleanly with an explanatory message. `lsp` takes no package target,
+   so it is unaffected.
 5. **No cache layer; direct parse** via `parse_rustdoc_json()`.
 6. **Format drift: warn-only**, inherited from the existing `format_version`
    guard in `parse_rustdoc_json()` (added by
@@ -94,9 +95,9 @@ installed):
   the sysroot.
 - **R6.** `--crates <reserved-name>` fails cleanly with an explanatory
   message.
-- **R7.** `code` / `ts` / `examples` / `lsp` with a sysroot target fail
-  cleanly (message names the subcommand's source dependency; no stack
-  trace).
+- **R7.** `code` / `ts` / `examples` with a sysroot target fail cleanly
+  (message names the subcommand's source dependency; no stack trace).
+  `lsp` is unaffected (no package target).
 - **R8.** Cross-crate discovery/pre-warming is skipped for sysroot targets.
 - **R9.** Cross-platform path handling for sysroot discovery (no hardcoded
   separators).
