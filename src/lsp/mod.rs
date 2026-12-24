@@ -158,6 +158,8 @@ fn cmd_touch(target_dir: &Path, workspace_root: &Path, verbose: bool, no_wait: b
 }
 
 /// Stop the daemon.
+/// Trap: intentionally bypasses ensure_daemon (never spawns) so stopping a
+/// non-running daemon is a silent no-op (verbose message only).
 fn cmd_stop(target_dir: &Path, workspace_root: &Path, verbose: bool) -> Result<()> {
     let dir = daemon_dir(target_dir, workspace_root);
 

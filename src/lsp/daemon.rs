@@ -277,6 +277,8 @@ fn drain_ra_messages(
 }
 
 /// Default timeout for waiting for ra to finish indexing before a query.
+/// Trap: client QUERY_TIMEOUT (lsp/mod.rs, 120s) must stay > this 60s ready
+/// timeout or clients give up before the daemon finishes waiting.
 const READY_TIMEOUT_SECS: u64 = 60;
 
 /// After reaching Ready, keep draining for this long to catch re-indexing cycles.
@@ -451,6 +453,8 @@ pub fn run_daemon(workspace_root: &Path, daemon_dir: &Path) -> Result<()> {
         match poll_result {
             Some(request) => {
                 // Wait for ra to finish indexing before dispatch
+                // Trap: every new query variant MUST be added to this match
+                // or it silently falls through to None (no indexing wait).
                 let wait_timeout = match &request {
                     DaemonRequest::WaitForReady => Some(Duration::MAX),
                     DaemonRequest::References { .. }

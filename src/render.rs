@@ -51,6 +51,9 @@ pub fn render_module_api(
         return output;
     };
 
+    // Trap: does NOT normalize hyphens to underscores (unlike lib.rs
+    // same_crate) and does not validate the observer path exists — both
+    // silently hide Restricted items.
     let observer = observer_module_path
         .map(|p| {
             if p.contains("::") || p == crate_name {
@@ -135,6 +138,8 @@ pub fn render_inlined_items(
                 if matches!(target_item.inner, ItemEnum::Module(_)) {
                     continue;
                 }
+                // Trap: hardcoded same_crate=false hides pub(crate) from
+                // same-crate glob sources (also in the direct-definition call below).
                 if should_render_item(target_item, args) {
                     render_item(
                         source_model,
@@ -178,6 +183,7 @@ pub fn render_inlined_items(
 ///
 /// Used for named cross-crate re-export expansion (e.g., `pub use serde_core::Serialize;`).
 /// Returns `None` if the item is not found, is a module, or was already rendered (dedup).
+/// Trap: lookup checks crate-root children only — nested paths stay unexpanded.
 pub fn render_single_inlined_item(
     source_models: &[CrateModel],
     item_name: &str,
@@ -309,6 +315,9 @@ pub fn render_leaf_item(
     render_crate_docs(model, &args.filter, &mut output);
 
     // Normalize observer
+    // Trap: does NOT normalize hyphens to underscores (unlike lib.rs
+    // same_crate) and does not validate the observer path exists — both
+    // silently hide Restricted items.
     let observer = observer_module_path
         .map(|p| {
             if p.contains("::") || p == crate_name {
@@ -817,6 +826,9 @@ fn render_inline_children(
             }
             ItemEnum::Use(use_item) => {
                 if use_item.is_glob {
+                    // Trap: lib.rs string-matches this `pub use {source}::*;`
+                    // output after whitespace normalization — structural format
+                    // changes silently break glob expansion.
                     let vis = format_visibility(&child.visibility);
                     output.push_str(&format!("{child_indent}{vis}use {}::*;\n", use_item.source));
                 } else if let Some(target_id) = &use_item.id {
@@ -1093,6 +1105,8 @@ fn render_module_contents(
                         continue;
                     }
                     // Fall through: cross-crate globs still emit `pub use source::*;`
+                    // Trap: lib.rs string-matches this output after whitespace
+                    // normalization — structural format changes silently break glob expansion.
                     let vis = format_visibility(&child.visibility);
                     output.push_str(&format!("{child_indent}{vis}use {}::*;\n", use_item.source));
                 } else if let Some(target_id) = &use_item.id {
@@ -1252,6 +1266,9 @@ fn render_impl_blocks(
             let wc = format_where_clause(&impl_block.generics, &child_indent);
             let is_trait_impl = impl_block.trait_.is_some();
 
+            // Trap: trait impl items here skip is_visible_from (safe only
+            // while trait items are assoc types/consts); inherent impl items
+            // below do check visibility.
             if is_trait_impl {
                 // Collapse simple trait impls (no assoc items) unless --all or negative
                 if !args.all && !impl_block.is_negative && !has_assoc_items(model, impl_block) {
@@ -1342,6 +1359,8 @@ fn render_impl_blocks(
     }
 }
 
+// Trap: render_item performs NO visibility check — callers MUST gate with
+// is_visible_from (or equivalent) first or private items leak silently.
 #[allow(clippy::too_many_arguments)]
 fn render_item(
     model: &CrateModel,
@@ -2125,6 +2144,8 @@ fn render_virtual_tree(
             continue;
         }
 
+        // Trap: hardcodes crate-root observer and same_crate=false (render_item
+        // call below) — --at-mod is not propagated, hiding pub(crate)/Restricted.
         let observer = model.crate_name().to_string();
         render_item(
             model,
@@ -2146,6 +2167,7 @@ fn render_virtual_tree(
         };
 
         if !impl_ids.is_empty() {
+            // Trap: "" indent intentionally places cross-crate impls at top level.
             render_inlined_impl_blocks(model, &args.filter, &observer, &impl_ids, "", output);
         }
     }
@@ -2153,6 +2175,8 @@ fn render_virtual_tree(
 
 // === Type formatting ===
 
+// Trap: Restricted forwards rustdoc's path verbatim, so pub(super) renders
+// cosmetically as pub(in super).
 fn format_visibility(vis: &Visibility) -> String {
     match vis {
         Visibility::Public => "pub ".to_string(),

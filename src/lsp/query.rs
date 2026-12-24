@@ -138,6 +138,8 @@ fn grep_file(
         }
 
         // Find the column of the identifier (last segment) within the line
+        // Trap: line.find picks the first occurrence on the line, which may
+        // not be the queried token.
         let col = match line.find(ident_name) {
             Some(byte_offset) => byte_offset as u32,
             None => continue,
@@ -255,6 +257,8 @@ pub fn resolve_symbol(
                 return None;
             }
 
+            // Trap: stage 1 container matching is substring, not exact —
+            // loose matches can win and skip stage 2 (see match below).
             if let Some(cf) = container_filter {
                 let container = item["containerName"].as_str().unwrap_or("");
                 if !container.contains(cf) {
@@ -280,6 +284,8 @@ pub fn resolve_symbol(
         })
         .collect();
 
+    // Trap: stage 2 grep fallback runs only at 0 stage-1 matches; >=1 match
+    // (even a loose substring hit) skips stage 2 entirely.
     match matches.len() {
         0 => {
             // Fallback: grep workspace source for usage sites, then resolve via definition
@@ -546,6 +552,7 @@ pub fn handle_blast_radius(
     depth: u32,
     quiet: bool,
 ) -> Result<String> {
+    // Trap: depth 0 is silently clamped to 1 (blast_radius never means 0).
     let depth = depth.clamp(1, 10);
 
     let m = match resolve_symbol(transport, symbol, workspace_root)? {
@@ -716,6 +723,9 @@ pub fn prepare_call_hierarchy(
 }
 
 /// Send `callHierarchy/incomingCalls` for a CallHierarchyItem.
+/// Trap: CallHierarchyItem MUST stay raw serde_json::Value so rust-analyzer's
+/// opaque `data` field round-trips verbatim; typed structs silently yield
+/// empty incoming calls.
 pub fn incoming_calls(
     transport: &mut RaTransport,
     item: &serde_json::Value,

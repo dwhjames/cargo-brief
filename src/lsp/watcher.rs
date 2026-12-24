@@ -109,6 +109,8 @@ impl DebounceBuffer {
         self.events.push(event);
     }
 
+    // Trap: window is measured from the FIRST event (set only when None in
+    // push), not from the most recent event.
     pub fn should_flush(&self) -> bool {
         self.first_event_time
             .is_some_and(|t| t.elapsed().as_millis() > DEBOUNCE_MS)

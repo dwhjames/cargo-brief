@@ -3,4 +3,5 @@ find ai-docs -type f -name '*.md' \
   ! -path '*/tickets/.done/*' \
   ! -path '*/tickets/.dropped/*' \
   ! -path '*/.plans/*' \
+  ! -path '*/.old/*' \
   | sort

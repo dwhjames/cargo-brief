@@ -26,6 +26,8 @@ pub mod outer {
         pub struct InnerPub;
         pub(crate) struct InnerCrate;
         pub(super) struct InnerSuper;
+        // Trap (coverage note): InnerRestricted exists for pub(in path)
+        // coverage but currently lacks observer-visibility tests.
         pub(in crate::outer) struct InnerRestricted;
     }
 

@@ -87,6 +87,7 @@ pub fn read_message<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T> {
         .context("Failed to read message length")?;
     let len = u32::from_le_bytes(len_buf) as usize;
 
+    // Trap: 1 MiB cap is enforced on read only — write_message does not check.
     if len > 1024 * 1024 {
         bail!("Message too large: {len} bytes");
     }

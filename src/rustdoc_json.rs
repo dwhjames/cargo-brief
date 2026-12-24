@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,6 +223,8 @@ fn manifest_cache_key(manifest_path: Option<&str>) -> String {
 ///
 /// Runs without `--no-deps` so that external crates (e.g. crates.io deps in an
 /// isolated temp workspace) are also visible in the packages list.
+/// Sanctioned exception to AGENTS.md Architecture Rule 3: full metadata
+/// (no `--no-deps`) is required to inspect external `[lib]` target names.
 fn load_lib_target_names(manifest_path: Option<&str>) -> Option<LibTargetNameMap> {
     #[cfg(test)]
     LIB_TARGET_METADATA_LOADS.fetch_add(1, Ordering::Relaxed);
@@ -353,6 +355,8 @@ pub fn generate_rustdoc_json(
     verbose: bool,
     use_cache: bool,
 ) -> Result<PathBuf> {
+    // Trap: cache hit checks existence only (via find_lib_json_path / lib-name
+    // validation), not crate version — stale or planted JSON is returned silently.
     if use_cache {
         let doc_dir = target_dir.join("doc");
         if let Some(json_path) = find_lib_json_path(crate_name, manifest_path, &doc_dir) {
@@ -380,6 +384,9 @@ pub fn generate_rustdoc_json(
         cmd.arg("--document-private-items");
     }
 
+    // Trap: verbose path inherits stderr without capturing it, so the
+    // ambiguous-spec auto-retry in the non-verbose path never runs when verbose;
+    // `cargo rustdoc` here has no timeout.
     if verbose {
         // Stream cargo's stderr (Compiling/Checking progress) to terminal
         cmd.stderr(Stdio::inherit());
@@ -473,10 +480,35 @@ pub fn generate_rustdoc_json(
     })
 }
 
+fn warn_if_format_version_skewed(
+    krate: &rustdoc_types::Crate,
+    path: &Path,
+    writer: &mut impl Write,
+) {
+    if krate.format_version != rustdoc_types::FORMAT_VERSION {
+        let _ = writeln!(
+            writer,
+            "warning: rustdoc JSON '{}' has format version {}, which does not match parser \
+             format version {}; fields may be missing or have been dropped — regenerate the JSON \
+             with a matching nightly toolchain",
+            path.display(),
+            krate.format_version,
+            rustdoc_types::FORMAT_VERSION
+        );
+    }
+}
+
 /// Parse rustdoc JSON with bincode caching. If a `.bin` file exists and is
 /// newer than the `.json`, deserialize from bincode (5-10x faster). Otherwise
 /// parse JSON and write the `.bin` cache for next time.
 pub fn parse_rustdoc_json_cached(path: &Path) -> Result<rustdoc_types::Crate> {
+    parse_rustdoc_json_cached_with_warning(path, &mut std::io::stderr())
+}
+
+fn parse_rustdoc_json_cached_with_warning(
+    path: &Path,
+    writer: &mut impl Write,
+) -> Result<rustdoc_types::Crate> {
     let bin_path = path.with_extension("bin");
 
     if bin_path.exists()
@@ -485,12 +517,13 @@ pub fn parse_rustdoc_json_cached(path: &Path) -> Result<rustdoc_types::Crate> {
     {
         let bytes = std::fs::read(&bin_path)?;
         if let Ok(krate) = bincode::deserialize(&bytes) {
+            warn_if_format_version_skewed(&krate, path, writer);
             return Ok(krate);
         }
         // Corrupted .bin — fall through to JSON parse
     }
 
-    let krate = parse_rustdoc_json(path)?;
+    let krate = parse_rustdoc_json_with_warning(path, writer)?;
 
     // Best-effort write of bincode cache
     if let Ok(bytes) = bincode::serialize(&krate) {
@@ -502,19 +535,18 @@ pub fn parse_rustdoc_json_cached(path: &Path) -> Result<rustdoc_types::Crate> {
 
 /// Parse a rustdoc JSON file into the `rustdoc_types::Crate` structure.
 pub fn parse_rustdoc_json(path: &Path) -> Result<rustdoc_types::Crate> {
+    parse_rustdoc_json_with_warning(path, &mut std::io::stderr())
+}
+
+fn parse_rustdoc_json_with_warning(
+    path: &Path,
+    writer: &mut impl Write,
+) -> Result<rustdoc_types::Crate> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
     let krate: rustdoc_types::Crate =
         serde_json::from_str(&content).context("Failed to parse rustdoc JSON")?;
-    if krate.format_version != rustdoc_types::FORMAT_VERSION {
-        eprintln!(
-            "warning: rustdoc JSON format version {} does not match parser format \
-             version {}; unknown fields may have been dropped — regenerate the JSON \
-             with a matching nightly toolchain",
-            krate.format_version,
-            rustdoc_types::FORMAT_VERSION
-        );
-    }
+    warn_if_format_version_skewed(&krate, path, writer);
     Ok(krate)
 }
 
@@ -645,6 +677,9 @@ pub fn batch_generate_rustdoc_json(
         cmd.args(["--manifest-path", manifest]);
     }
 
+    // Trap: `env()` overwrites any caller RUSTDOCFLAGS and MUST keep
+    // --document-private-items (omitting it silently empties private glob
+    // re-exports); not interchangeable with generate_rustdoc_json's trailing-arg path.
     cmd.env(
         "RUSTDOCFLAGS",
         "--output-format json -Z unstable-options --document-private-items",
@@ -762,5 +797,318 @@ mod tests {
         std::fs::write(doc_dir.join("ambiguous_pkg.json"), "{}").expect("write stale json");
 
         assert!(find_lib_json_path("ambiguous-pkg", Some(manifest_path), doc_dir).is_none());
+    }
+
+    fn build_test_crate(format_version: u32, with_stability: bool) -> rustdoc_types::Crate {
+        let root_id = rustdoc_types::Id(0);
+        let const_id = rustdoc_types::Id(1);
+        let stability = with_stability.then(|| {
+            Box::new(rustdoc_types::Stability {
+                feature: "test_feature".to_string(),
+                level: rustdoc_types::StabilityLevel::Stable {
+                    since: Some("1.90.0".to_string()),
+                },
+            })
+        });
+        let const_stability = with_stability.then(|| {
+            Box::new(rustdoc_types::Stability {
+                feature: "test_const_feature".to_string(),
+                level: rustdoc_types::StabilityLevel::Unstable,
+            })
+        });
+        let default_unstable = with_stability.then(|| {
+            Box::new(rustdoc_types::ProvidedDefaultUnstable {
+                feature: "test_default_unstable".to_string(),
+            })
+        });
+
+        let mut index = HashMap::new();
+        index.insert(
+            root_id,
+            rustdoc_types::Item {
+                id: root_id,
+                crate_id: 0,
+                name: Some("skew_fixture".to_string()),
+                span: None,
+                visibility: rustdoc_types::Visibility::Public,
+                docs: None,
+                links: HashMap::new(),
+                attrs: Vec::new(),
+                deprecation: None,
+                stability: stability.clone(),
+                const_stability: None,
+                inner: rustdoc_types::ItemEnum::Module(rustdoc_types::Module {
+                    is_crate: true,
+                    items: vec![const_id],
+                    is_stripped: false,
+                }),
+            },
+        );
+        index.insert(
+            const_id,
+            rustdoc_types::Item {
+                id: const_id,
+                crate_id: 0,
+                name: Some("ANSWER".to_string()),
+                span: None,
+                visibility: rustdoc_types::Visibility::Public,
+                docs: None,
+                links: HashMap::new(),
+                attrs: Vec::new(),
+                deprecation: None,
+                stability,
+                const_stability,
+                inner: rustdoc_types::ItemEnum::AssocConst {
+                    type_: rustdoc_types::Type::Primitive("u32".to_string()),
+                    value: Some("42".to_string()),
+                    default_unstable,
+                },
+            },
+        );
+
+        rustdoc_types::Crate {
+            root: root_id,
+            crate_version: Some("0.1.0".to_string()),
+            includes_private: false,
+            index,
+            paths: HashMap::new(),
+            external_crates: HashMap::new(),
+            target: rustdoc_types::Target {
+                triple: "x86_64-unknown-linux-gnu".to_string(),
+                target_features: Vec::new(),
+            },
+            format_version,
+        }
+    }
+
+    fn strip_optional_v61_fields(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("stability");
+                map.remove("const_stability");
+                map.remove("default_unstable");
+                for child in map.values_mut() {
+                    strip_optional_v61_fields(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    strip_optional_v61_fields(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn write_test_json(
+        path: &Path,
+        format_version: u32,
+        with_stability: bool,
+        strip_v61_fields: bool,
+        add_unknown_field: bool,
+    ) {
+        let krate = build_test_crate(format_version, with_stability);
+        let mut value = serde_json::to_value(&krate).expect("serialize test crate");
+        if strip_v61_fields {
+            strip_optional_v61_fields(&mut value);
+        }
+        if add_unknown_field && let Some(root_item) = value.pointer_mut("/index/0") {
+            root_item["future_unknown_field"] = serde_json::json!({ "nested": true });
+        }
+        let json = serde_json::to_string(&value).expect("encode test json");
+        std::fs::write(path, json).expect("write test json");
+    }
+
+    fn force_warm_bin_hit(json_path: &Path, bin_path: &Path) {
+        // Overwrite JSON with invalid content so any JSON fallback would fail,
+        // then advance the .bin mtime strictly ahead of the corrupted JSON.
+        std::fs::write(json_path, "{not valid json").expect("corrupt json to prove cache hit");
+        let json_mtime = std::fs::metadata(json_path)
+            .expect("json metadata")
+            .modified()
+            .expect("json mtime");
+        let bin_file = std::fs::File::options()
+            .write(true)
+            .open(bin_path)
+            .expect("open bin sidecar");
+        bin_file
+            .set_modified(json_mtime + std::time::Duration::from_secs(2))
+            .expect("set bin mtime newer than json");
+    }
+
+    fn assert_single_skew_warning(output: &str, json_path: &Path, actual_version: u32) {
+        assert_eq!(
+            output.matches("warning: rustdoc JSON").count(),
+            1,
+            "expected exactly one skew warning, got:\n{output}"
+        );
+        assert!(
+            output.contains(&actual_version.to_string()),
+            "warning should include actual format version {actual_version}, got:\n{output}"
+        );
+        assert!(
+            output.contains(&rustdoc_types::FORMAT_VERSION.to_string()),
+            "warning should include parser format version {}, got:\n{output}",
+            rustdoc_types::FORMAT_VERSION
+        );
+        let path_str = json_path.display().to_string();
+        assert!(
+            output.contains(&path_str),
+            "warning should include JSON path {path_str}, got:\n{output}"
+        );
+    }
+
+    #[test]
+    fn format_version_match_emits_no_warning_and_roundtrips_stability() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let json_path = temp_dir.path().join("current.json");
+        let bin_path = json_path.with_extension("bin");
+        write_test_json(
+            &json_path,
+            rustdoc_types::FORMAT_VERSION,
+            true,
+            false,
+            false,
+        );
+
+        let mut cold_err = Vec::new();
+        let cold = parse_rustdoc_json_cached_with_warning(&json_path, &mut cold_err)
+            .expect("cold current-format parse should succeed");
+        assert!(cold_err.is_empty(), "matching format must not warn");
+        assert!(bin_path.exists(), "cold cached parse should create .bin");
+        assert_eq!(cold.index.len(), 2);
+
+        let check_stability = |krate: &rustdoc_types::Crate| {
+            let item = krate
+                .index
+                .get(&rustdoc_types::Id(1))
+                .expect("const item present");
+            assert_eq!(
+                item.stability.as_deref().map(|s| s.feature.as_str()),
+                Some("test_feature")
+            );
+            assert_eq!(
+                item.const_stability.as_deref().map(|s| s.feature.as_str()),
+                Some("test_const_feature")
+            );
+            match &item.inner {
+                rustdoc_types::ItemEnum::AssocConst {
+                    default_unstable, ..
+                } => {
+                    assert_eq!(
+                        default_unstable.as_deref().map(|d| d.feature.as_str()),
+                        Some("test_default_unstable")
+                    );
+                }
+                other => panic!("expected AssocConst, got {other:?}"),
+            }
+        };
+        check_stability(&cold);
+
+        force_warm_bin_hit(&json_path, &bin_path);
+        let mut warm_err = Vec::new();
+        let warm = parse_rustdoc_json_cached_with_warning(&json_path, &mut warm_err)
+            .expect("warm .bin cache hit should succeed");
+        assert!(warm_err.is_empty(), "matching cached format must not warn");
+        check_stability(&warm);
+    }
+
+    #[test]
+    fn format_version_older_skew_warns_once_cold_and_warm() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let json_path = temp_dir.path().join("dep_old.json");
+        let bin_path = json_path.with_extension("bin");
+        write_test_json(&json_path, 57, false, true, false);
+
+        let mut cold_err = Vec::new();
+        let cold = parse_rustdoc_json_cached_with_warning(&json_path, &mut cold_err)
+            .expect("older readable format should parse");
+        assert!(!cold.index.is_empty());
+        assert_eq!(
+            cold.index
+                .get(&cold.root)
+                .and_then(|item| item.name.as_deref()),
+            Some("skew_fixture")
+        );
+        assert!(bin_path.exists(), "cold cached parse should create .bin");
+        assert_single_skew_warning(&String::from_utf8_lossy(&cold_err), &json_path, 57);
+
+        force_warm_bin_hit(&json_path, &bin_path);
+        let mut warm_err = Vec::new();
+        let warm = parse_rustdoc_json_cached_with_warning(&json_path, &mut warm_err)
+            .expect("warm .bin hit should succeed for older format");
+        assert_eq!(warm.index.len(), 2);
+        assert_eq!(warm.format_version, 57);
+        assert_single_skew_warning(&String::from_utf8_lossy(&warm_err), &json_path, 57);
+    }
+
+    #[test]
+    fn format_version_future_skew_warns_once_cold_and_warm() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let json_path = temp_dir.path().join("dep_future.json");
+        let bin_path = json_path.with_extension("bin");
+        write_test_json(&json_path, 62, true, false, true);
+
+        let mut cold_err = Vec::new();
+        let cold = parse_rustdoc_json_cached_with_warning(&json_path, &mut cold_err)
+            .expect("future readable format should parse");
+        assert_eq!(cold.index.len(), 2);
+        assert_eq!(cold.format_version, 62);
+        assert!(bin_path.exists(), "cold cached parse should create .bin");
+        assert_single_skew_warning(&String::from_utf8_lossy(&cold_err), &json_path, 62);
+
+        force_warm_bin_hit(&json_path, &bin_path);
+        let mut warm_err = Vec::new();
+        let warm = parse_rustdoc_json_cached_with_warning(&json_path, &mut warm_err)
+            .expect("warm .bin hit should succeed for future format");
+        assert_eq!(warm.index.len(), 2);
+        assert_eq!(warm.format_version, 62);
+        assert_single_skew_warning(&String::from_utf8_lossy(&warm_err), &json_path, 62);
+    }
+
+    #[test]
+    fn format_version_skew_writes_real_stderr() {
+        const CHILD_ENV: &str = "CARGO_BRIEF_TEST_SKEW_JSON_PATH";
+        const TEST_NAME: &str = "rustdoc_json::tests::format_version_skew_writes_real_stderr";
+
+        if let Ok(path) = std::env::var(CHILD_ENV) {
+            let krate = parse_rustdoc_json_cached(Path::new(&path))
+                .expect("child parse_rustdoc_json_cached should succeed");
+            assert!(!krate.index.is_empty());
+            return;
+        }
+
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let json_path = temp_dir.path().join("stderr_skew.json");
+        let bin_path = json_path.with_extension("bin");
+        write_test_json(&json_path, 57, false, true, false);
+
+        let run_child = || {
+            let exe = std::env::current_exe().expect("resolve current test exe");
+            let output = Command::new(exe)
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_ENV, &json_path)
+                .output()
+                .expect("spawn child test binary");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "child test failed.\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                stdout.contains(&format!("test {TEST_NAME} ... ok")),
+                "expected child test to execute, stdout:\n{stdout}"
+            );
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
+
+        let cold_stderr = run_child();
+        assert!(bin_path.exists(), "cold child run should create .bin");
+        assert_single_skew_warning(&cold_stderr, &json_path, 57);
+
+        force_warm_bin_hit(&json_path, &bin_path);
+        let warm_stderr = run_child();
+        assert_single_skew_warning(&warm_stderr, &json_path, 57);
     }
 }

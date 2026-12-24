@@ -25,7 +25,8 @@ All notable changes to this project will be documented in this file.
   `rustup component add rust-docs-json` (install hint is printed when
   missing).
 - **Format-version skew warning.** When a rustdoc JSON file's
-  `format_version` differs from the parser's, a warning is printed to stderr
+  `format_version` differs from the parser's, a warning identifying the JSON
+  path is printed to stderr on both fresh parses and cached `.bin` loads
   instead of failing silently.
 - **Sysroot cross-crate following.** `cargo brief api std::io::Write` now
   renders the trait definition in one invocation, following re-export
