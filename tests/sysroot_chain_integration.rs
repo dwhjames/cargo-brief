@@ -62,7 +62,7 @@ fn follow_sysroot_use_chain_walks_chain_a_to_chain_c() {
     let primary = fixture_model("chain_a");
     let mut cache = empty_cache();
     let resolved = follow_sysroot_use_chain(
-        &primary,
+        primary.crate_name(),
         &mut cache,
         &fixture_dir(),
         &chain_a_write_use(),
@@ -84,7 +84,7 @@ fn follow_sysroot_use_chain_rejects_missing_json() {
     let mut cache = empty_cache();
     assert!(
         follow_sysroot_use_chain(
-            &primary,
+            primary.crate_name(),
             &mut cache,
             &fixture_dir(),
             &use_from_source("serde::Serialize"),
@@ -103,7 +103,7 @@ fn follow_sysroot_use_chain_rejects_primary_crate_cycle() {
     // so this bails instead of looping.
     assert!(
         follow_sysroot_use_chain(
-            &primary,
+            primary.crate_name(),
             &mut cache,
             &fixture_dir(),
             &use_from_source("chain_a::io::Write"),
@@ -120,7 +120,7 @@ fn follow_sysroot_use_chain_respects_hop_cap() {
     let mut cache = empty_cache();
     assert!(
         follow_sysroot_use_chain(
-            &primary,
+            primary.crate_name(),
             &mut cache,
             &fixture_dir(),
             &root_write_use("hop1"),
@@ -133,7 +133,7 @@ fn follow_sysroot_use_chain_respects_hop_cap() {
     let primary = fixture_model("hop2");
     let mut cache = empty_cache();
     let resolved = follow_sysroot_use_chain(
-        &primary,
+        primary.crate_name(),
         &mut cache,
         &fixture_dir(),
         &root_write_use("hop2"),
@@ -159,7 +159,14 @@ fn follow_sysroot_use_chain_rejects_intermediate_cycle() {
         other => panic!("expected Use, got {other:?}"),
     };
     assert!(
-        follow_sysroot_use_chain(&primary, &mut cache, &fixture_dir(), &use_item, false).is_none()
+        follow_sysroot_use_chain(
+            primary.crate_name(),
+            &mut cache,
+            &fixture_dir(),
+            &use_item,
+            false
+        )
+        .is_none()
     );
 }
 
@@ -170,12 +177,19 @@ fn follow_sysroot_use_chain_rejects_glob_and_bare_crate() {
     let mut glob = use_from_source("chain_b::*");
     glob.is_glob = true;
     assert!(
-        follow_sysroot_use_chain(&primary, &mut cache, &fixture_dir(), &glob, false,).is_none()
+        follow_sysroot_use_chain(
+            primary.crate_name(),
+            &mut cache,
+            &fixture_dir(),
+            &glob,
+            false,
+        )
+        .is_none()
     );
     // Bare crate name with no remaining path is not a leaf.
     assert!(
         follow_sysroot_use_chain(
-            &primary,
+            primary.crate_name(),
             &mut cache,
             &fixture_dir(),
             &use_from_source("chain_b"),

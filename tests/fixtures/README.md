@@ -20,7 +20,16 @@ cp target/doc/<crate>.json tests/fixtures/
 ```
 
 The crate name must match the file stem (rustdoc names the output after
-the package). Use `edition = "2021"` and a `[lib]` section. Dependency
+the package). Use `edition = "2021"` and a `[lib]` section. The gated
+sysroot e2e tests in `tests/sysroot_integration.rs` (which parse the
+real `std`/`core`/`alloc` JSONs, not these fixtures) additionally
+require the component: `rustup component add rust-docs-json
+--toolchain nightly`.
+
+After copying a generated fixture here, strip its
+`external_crates[].path` values to `""` — code reads only
+`external_crates[].name`, and committed fixtures must not contain
+machine-specific absolute paths. Dependency
 edges only matter for resolving the re-export *source* strings; the
 follow helper reads `Use.source` only, so fixtures do not need to be
 built together.

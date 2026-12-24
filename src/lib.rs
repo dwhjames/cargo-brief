@@ -464,14 +464,14 @@ fn sysroot_chain_model<'c>(
 /// the `pub use` fallback. The primary crate is seeded into the visited
 /// set, so chains never re-enter it.
 pub fn follow_sysroot_use_chain(
-    primary: &CrateModel,
+    primary_crate_name: &str,
     cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
     json_dir: &Path,
     use_item: &Use,
     verbose: bool,
 ) -> Option<(String, String)> {
     let mut current_source = use_item.source.clone();
-    let mut visited: HashSet<String> = HashSet::from([primary.crate_name().to_string()]);
+    let mut visited: HashSet<String> = HashSet::from([primary_crate_name.to_string()]);
     for _ in 0..8 {
         let (crate_name, rest) = current_source.split_once("::")?;
         if rest.is_empty() || !visited.insert(crate_name.to_string()) {
@@ -495,10 +495,114 @@ pub fn follow_sysroot_use_chain(
     None
 }
 
+/// Resolve a module path through a leading root foreign `Use` in a
+/// sysroot crate, e.g. `std::vec::Vec` or `std::vec`.
+///
+/// `std` re-exports core/alloc modules (`vec`, `string`, `option`,
+/// `mem`, ...) as root `Use` items rather than local `Module` items,
+/// so `find_module` misses and the leaf fallback cannot find the
+/// parent. This mirrors `cross_crate::resolve_cross_crate_module`'s
+/// first strategy, but loads the defining crate from the local
+/// sysroot JSON via `sysroot_chain_model` instead of invoking cargo
+/// rustdoc.
+///
+/// Returns `(defining_crate, full_path_within_defining_crate, is_module)`
+/// on success; `None` on any failure (no matching root `Use`, no JSON
+/// file, unresolved path) so the caller falls through to the leaf
+/// handling. Takes exactly one leading-`Use` hop; if the landed item
+/// is itself a foreign `Use`, the walk delegates to
+/// `follow_sysroot_use_chain`, which owns the hop cap and visited set.
+/// Parsed models already have `alloc_crate::` sources rewritten to
+/// `alloc::` by `normalize_use_sources`, so no alias handling is
+/// needed here.
+fn resolve_sysroot_module_target(
+    primary: &CrateModel,
+    cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
+    json_dir: &Path,
+    module_path: &str,
+    verbose: bool,
+) -> Option<(String, String, bool)> {
+    let (first_segment, rest) = match module_path.split_once("::") {
+        Some((first, rest)) => (first, Some(rest.to_string())),
+        None => (module_path, None),
+    };
+    let primary_name = primary.crate_name().to_string();
+    let root = primary.root_module()?;
+
+    for (_id, child) in primary.module_children(root) {
+        let ItemEnum::Use(use_item) = &child.inner else {
+            continue;
+        };
+        if use_item.is_glob || !matches!(child.visibility, Visibility::Public) {
+            continue;
+        }
+        let name = child.name.as_deref().unwrap_or(&use_item.name);
+        if name != first_segment {
+            continue;
+        }
+        let (def_crate, def_rest) = match use_item.source.split_once("::") {
+            Some((c, r)) if !r.is_empty() && c != primary_name.as_str() => {
+                (c.to_string(), r.to_string())
+            }
+            _ => continue,
+        };
+        let full_path = match &rest {
+            Some(r) => format!("{def_rest}::{r}"),
+            None => def_rest.clone(),
+        };
+
+        // Scope the immutable borrow of the defining model so the
+        // cache can be mutated again for a delegated chain walk.
+        enum Landed {
+            Module,
+            Leaf(String),
+            ForeignUse(Use),
+            Miss,
+        }
+        let landed = {
+            let def_model = sysroot_chain_model(cache, json_dir, &def_crate, verbose)?;
+            if def_model.find_module(&full_path).is_some() {
+                Landed::Module
+            } else {
+                let lookup = match full_path.rsplit_once("::") {
+                    Some((parent, leaf)) => def_model.find_item_in_module(parent, leaf),
+                    None => def_model.find_item_in_module("", &full_path),
+                };
+                match lookup {
+                    Some((_, item)) => match &item.inner {
+                        ItemEnum::Use(u) if !u.is_glob => Landed::ForeignUse(u.clone()),
+                        ItemEnum::Use(_) => Landed::Miss,
+                        _ => Landed::Leaf(full_path.clone()),
+                    },
+                    None => Landed::Miss,
+                }
+            }
+        };
+
+        match landed {
+            Landed::Module => return Some((def_crate, full_path, true)),
+            Landed::Leaf(path) => return Some((def_crate, path, false)),
+            Landed::ForeignUse(u) => {
+                // Seed the walk's visited set with the crate we
+                // landed in, not the primary crate.
+                if let Some((c, p)) =
+                    follow_sysroot_use_chain(&def_crate, cache, json_dir, &u, verbose)
+                {
+                    return Some((c, p, false));
+                }
+            }
+            Landed::Miss => {}
+        }
+    }
+    None
+}
+
 // Trap: 5-step resolution order below is load-bearing and must not change:
 // local module -> cross-crate -> leaf -> leaf-not-found -> module-not-found.
 // Module paths always win over leaf items; cross-crate failure (>5 hops in
-// the resolver) falls through silently without a hint.
+// the resolver) falls through silently without a hint. Sysroot targets
+// take a sysroot-local variant of step 2 (resolve_sysroot_module_target)
+// before the leaf fallback instead of the cargo-rustdoc resolver.
 fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<String> {
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
     // Lazy, run-scoped cache of parsed sysroot chain crates, populated only
@@ -567,6 +671,69 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                 );
                 apply_glob_expansions(&mut output, &result, !args.no_expand_glob, &args.filter);
                 output
+            } else if let Some(output) = (|| -> Option<String> {
+                // Sysroot targets: resolve a leading root foreign `Use`
+                // (std::vec -> alloc::vec) against the local sysroot
+                // JSON before the leaf fallback. Returns None on any
+                // failure so leaf handling runs unchanged.
+                let json_dir = ctx.sysroot_json.as_ref().and_then(|p| p.parent())?;
+                let (def_crate, def_path, is_module) = resolve_sysroot_module_target(
+                    &model,
+                    &mut sysroot_chain_cache,
+                    json_dir,
+                    module_path,
+                    ctx.verbose,
+                )?;
+                let (def_model, def_reachable) = {
+                    let (m, r) = sysroot_chain_cache.get(&def_crate)?;
+                    (m, Some(r))
+                };
+                if is_module {
+                    let mut output = render::render_module_api(
+                        def_model,
+                        Some(&def_path),
+                        args,
+                        None,
+                        false,
+                        def_reachable,
+                    );
+                    let result = expand_glob_reexports(
+                        def_model,
+                        Some(&def_path),
+                        &ctx.toolchain,
+                        ctx.manifest_path.as_deref(),
+                        &ctx.target_dir,
+                        ctx.verbose,
+                        &ctx.workspace_members,
+                    );
+                    apply_glob_expansions(&mut output, &result, !args.no_expand_glob, &args.filter);
+                    Some(output)
+                } else {
+                    let (parent, leaf) = match def_path.rsplit_once("::") {
+                        Some((p, l)) => (p, l),
+                        None => ("", def_path.as_str()),
+                    };
+                    let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
+                    // Same guard as the leaf branch below: a definition
+                    // that is not reachable in its own crate must not
+                    // render as an error; fall through to `pub use`.
+                    if let Some(info) = def_reachable
+                        && !info.reachable.contains(def_id)
+                    {
+                        return None;
+                    }
+                    Some(render::render_leaf_item(
+                        def_model,
+                        def_item,
+                        def_id,
+                        args,
+                        None,
+                        false,
+                        def_reachable,
+                    ))
+                }
+            })() {
+                output
             } else {
                 // Try leaf item resolution before falling through to error
                 let leaf_result = if let Some((parent, leaf_name)) = module_path.rsplit_once("::") {
@@ -593,7 +760,7 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                         && let Some(json_dir) = ctx.sysroot_json.as_ref().and_then(|p| p.parent())
                     {
                         follow_sysroot_use_chain(
-                            &model,
+                            model.crate_name(),
                             &mut sysroot_chain_cache,
                             json_dir,
                             u,

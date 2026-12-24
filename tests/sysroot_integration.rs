@@ -655,3 +655,76 @@ fn test_features_rejects_sysroot_names() {
         "remote rejection should use the -C message:\n{msg}"
     );
 }
+
+#[test]
+fn test_api_std_reexported_module_leaves_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // Leaves reached through root foreign `Use` items (std re-exports
+    // core/alloc modules) resolve against the defining crate.
+    let cases: [(&str, &str, &str); 4] = [
+        ("std::vec::Vec", "// crate alloc", "pub struct Vec"),
+        ("std::option::Option", "// crate core", "pub enum Option"),
+        ("std::string::String", "// crate alloc", "pub struct String"),
+        ("std::mem::swap", "// crate core", "pub const fn swap"),
+    ];
+    for (path, crate_header, signature) in cases {
+        // api_args takes the module path relative to the crate.
+        let relative = path.strip_prefix("std::").expect("std:: prefix");
+        let out =
+            cargo_brief::run_api_pipeline(&api_args("std", Some(relative)), &RemoteOpts::default())
+                .unwrap_or_else(|e| panic!("api {path} should succeed: {e}"));
+        assert!(
+            out.contains(crate_header),
+            "api {path} should render against the defining crate:\n{out}"
+        );
+        assert!(
+            out.contains(signature),
+            "api {path} should render `{signature}`:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn test_api_std_reexported_module_targets_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // Bare module targets through re-exported `Use` items render the
+    // defining crate's module, not just the `vec!` macro docs.
+    let out = cargo_brief::run_api_pipeline(&api_args("std", Some("vec")), &RemoteOpts::default())
+        .expect("api std::vec should succeed");
+    assert!(
+        out.contains("// crate alloc"),
+        "std::vec should render alloc:\n{out}"
+    );
+    assert!(
+        out.contains("pub struct Vec"),
+        "std::vec should list Vec:\n{out}"
+    );
+
+    let out =
+        cargo_brief::run_api_pipeline(&api_args("std", Some("boxed")), &RemoteOpts::default())
+            .expect("api std::boxed should succeed");
+    assert!(
+        out.contains("// crate alloc"),
+        "std::boxed should render alloc:\n{out}"
+    );
+    assert!(
+        out.contains("pub struct Box"),
+        "std::boxed should list Box:\n{out}"
+    );
+
+    // Unresolvable paths still fall through to an error, not a panic.
+    let out = cargo_brief::run_api_pipeline(
+        &api_args("std", Some("definitely_not_a_module")),
+        &RemoteOpts::default(),
+    )
+    .expect("api std::definitely_not_a_module should render an error string");
+    assert!(out.contains("// ERROR"), "expected an error:\n{out}");
+}

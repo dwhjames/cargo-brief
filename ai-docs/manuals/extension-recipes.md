@@ -1,5 +1,5 @@
 ---
-summary: Cross-file extension checklists for flags, item types, pipelines, search members, LSP queries, remote features, and sanctioned cargo metadata exceptions
+summary: Cross-file extension checklists for flags, item types, pipelines, search members, LSP queries, remote features, sysroot targets (§h), and sanctioned cargo metadata exceptions
 ---
 
 # Extension Recipes

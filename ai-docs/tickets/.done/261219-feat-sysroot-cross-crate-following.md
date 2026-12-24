@@ -4,8 +4,6 @@ status: done
 completed: 2026-12-19
 plans:
   phase1: 2026-12/19-2241.sysroot-cross-crate-following
-spec:
-  - 261219-sysroot-cross-crate-following
 related:
   261218-feat-std-sysroot-json: Phase 1 deferred cross-crate following (Decision #3 / out-of-scope #1); this ticket implements the limited sysroot-local form
 ---
